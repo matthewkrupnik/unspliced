@@ -80,6 +80,7 @@ class RegistryTests(unittest.TestCase):
             "@cf/google/gemma-4-26b-a4b-it": ("default", "none", "low", "medium", "high"),
             "@cf/qwen/qwen3-30b-a3b-fp8": ("default", "none", "low", "medium", "high"),
             "@cf/openai/gpt-oss-120b": ("default", "low", "medium", "high"),
+            "or/deepseek/deepseek-v4.1-flash-1017": ("default", "low", "medium", "high"),
         }
         for model, values in expect.items():
             self.assertEqual(SUPPORTED_THINKING[model], values, model)
@@ -272,6 +273,36 @@ class ParseTests(unittest.TestCase):
             self.assertIn("length", cut.error)
             self.assertEqual(cut.finish_reason, "length")
 
+    def test_openrouter_wire_pins_maker_host_and_price(self):
+        strict = adapter_for("or/z-ai/glm-5.3-flash").build(canonical(), "medium", 16384)
+        self.assertEqual(strict["model"], "z-ai/glm-5.3-flash")
+        self.assertEqual(strict["response_format"]["type"], "json_schema")
+        self.assertEqual(strict["reasoning"], {"effort": "medium", "exclude": True})
+        self.assertEqual(strict["max_tokens"], 16384)
+        self.assertEqual(strict["provider"], {
+            "only": ["z-ai"], "allow_fallbacks": False, "require_parameters": True,
+            "data_collection": "deny", "max_price": {"prompt": 0.15, "completion": 0.50}})
+        loose = adapter_for("or/deepseek/deepseek-v4.1-flash-1017").build(canonical(), "default", 100)
+        self.assertEqual(loose["response_format"], {"type": "json_object"})
+        self.assertNotIn("reasoning", loose)
+        self.assertFalse(adapter_for("or/deepseek/deepseek-v4.1-flash-1017").strict_schema)
+        for model in [m for m in MODELS if m.startswith("or/")]:
+            price = PRICES[model]
+            self.assertEqual(MODELS[model].price, (price[0], price[3]), model)
+
+    def test_openrouter_parse(self):
+        adapter = adapter_for("or/xiaomi/mimo-v2.6-pro")
+        done = adapter.parse(chat_doc())
+        self.assertEqual(done.text_json, '{"spans":[]}')
+        self.assertEqual(done.usage, {"input": 800, "cached": 100, "write": 0, "output": 50, "reasoning": 20})
+        cut = adapter.parse(chat_doc(finish="length", content='{"spa'))
+        self.assertIsNone(cut.text_json)
+        self.assertIn("length", cut.error)
+        failed = adapter.parse({"error": {"code": 502, "message": "upstream timed out"}})
+        self.assertIsNone(failed.text_json)
+        self.assertIn("upstream timed out", failed.error)
+        self.assertIsNone(failed.usage)
+
     def test_systemone_envelopes_normalise_identically(self):
         questions = systemone.check_questions(
             [{"id": "sponsor_read", "instructions": "a"}, {"id": "show_promo", "instructions": "b"}]
@@ -393,6 +424,20 @@ class StubbedCallTests(unittest.TestCase):
             self.assertEqual(entry["input_bound"], details["input_count"] + 512 + -(-15 * details["input_count"] // 100))
             # STOP 3 smoke: estimate 3,051 vs billed 3,128; the margin covers it.
             self.assertGreater(3051 + 512 + -(-3051 * 15 // 100), 3128 * 1.1)
+
+    def test_openrouter_call(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output, details, requests, ledger, out = self.call(
+                "or/minimax/minimax-m4", [chat_doc()], "sk-or-v1-test-key-000000000000", "medium", tmp)
+            self.assertEqual(output, {"spans": []})
+            self.assertEqual(requests[0]["url"], "https://openrouter.ai/api/v1/chat/completions")
+            self.assertEqual(requests[0]["headers"], ["authorization", "content-type"])
+            self.assertTrue(details["input_estimated"])
+            self.assertEqual((details["provider"], details["host"]), ("openrouter", "minimax"))
+            self.assert_archive(out, requests[0]["body"])
+            entry = ledger.snapshot()["entries"][0]
+            self.assertEqual(entry["state"], "settled")
+            self.assertAlmostEqual(entry["actual_usd"], budget.cost_usd("or/minimax/minimax-m4", details["usage"]))
 
     def test_workers_ai_and_context_exceeded(self):
         with tempfile.TemporaryDirectory() as tmp:

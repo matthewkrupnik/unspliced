@@ -77,6 +77,7 @@ vendor_model, input_count, latency_ms, finish_reason`.
 | `cf/openai/gpt-6-luna`, `cf/google/gemini-3.8-flash` | AI Gateway unified billing: `api.cloudflare.com/.../ai/v1/chat/completions`, Bearer + `cf-aig-gateway-id` | chat completions, estimated | strict (openai) / validator-only (google) |
 | `cf/anthropic/claude-haiku-5.5` | same gateway, `.../ai/v1/messages` | Anthropic Messages, estimated | validator-only |
 | `@cf/google/gemma-4-26b-a4b-it`, `@cf/qwen/qwen3-30b-a3b-fp8`, `@cf/openai/gpt-oss-120b` | Workers AI `.../ai/run/{model}`, Bearer (postpaid, no gateway) | chat `messages` + `json_schema {name, strict, schema}`, estimated, `max_tokens` fitted to context (256,000 / 32,768 / 128,000) | validator-only |
+| `or/deepseek/deepseek-v4.1-flash-1017`, `or/minimax/minimax-m4`, `or/xiaomi/mimo-v2.6-pro`, `or/z-ai/glm-5.3-flash` | OpenRouter `openrouter.ai/api/v1/chat/completions`, Bearer; pinned to the maker's own host (`provider.only`, no fallbacks, `max_price` = the ledger row, `data_collection: deny`) | chat completions, estimated | strict (xiaomi, z-ai) / `json_object`, validator-only (deepseek, minimax) |
 | `@cf/cloudflare/clef`, `clef-flash`, `typesafe/jev`, `pplx-decider-latest`, `pplx-decider-flash-latest`, `decisions/gpt-6-luna` | Workers AI / gateway / Perplexity / OpenAI | `providers.systemone` decision APIs | probabilities only |
 
 Validator-only means the existing path: a non-JSON answer is `answer_error`,
@@ -94,6 +95,7 @@ Thinking matrix (`--thinking`; anything else is rejected before any call):
 | Gateway `google/*` | omitted | rejected | `reasoning_effort` |
 | Workers AI gemma-4 / qwen3 | model default (thinks; `provider_thinking: null`) | `chat_template_kwargs.enable_thinking: false` | `enable_thinking: true` |
 | Workers AI gpt-oss-120b | model default (medium) | rejected | `reasoning_effort` |
+| OpenRouter `or/*` | omitted (host default) | rejected | `reasoning.effort` (`exclude: true`) |
 | Decision models | only value | rejected | rejected |
 
 Usage notes: Anthropic `input` = `input_tokens + cache_read + cache_creation`,
@@ -105,7 +107,7 @@ reasoning; the gateway's Google route excludes it, so its output is
 Credentials (`--key-file`, absolute paths): a bare key file for Gemini,
 OpenAI (Responses and Decisions), Anthropic and Perplexity; the Cloudflare
 JSON `{"account_id", "api_token", "gateway_id", "gateway_token"?}` for every
-Workers AI, gateway, Clef and Jev route. Errors redact every credential value
+Workers AI, gateway, Clef and Jev route. OpenRouter takes a bare `sk-or-v1-` key file. Errors redact every credential value
 and every `sk-`, `AIza`, `AQ.`, `pplx-` shape.
 
 ### Decision models (`providers.systemone`)

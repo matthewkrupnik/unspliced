@@ -41,6 +41,14 @@ developers.openai.com/api/docs/pricing, cache write at the 1.25x convention;
 $15), `gemini-4-argon` and `gemini-4-carbon` ($2, $0.10, $10) against
 aistudio.google.com/docs/pricing (Gemini 4 cached input is 0.05x, write 1x).
 
+The 2026-12-04 `or/*` rows are OpenRouter's per-endpoint prices for each
+model's maker-run host (`GET openrouter.ai/api/v1/models/{id}/endpoints`):
+DeepSeek, MiniMax, Xiaomi (fp8) and Z.AI (fp8). OpenRouter lists no cache
+write price, so write = input (flat). OpenRouter's 5.5 % credit-purchase fee
+sits outside this ledger, like the AI Gateway fee. Kimi K3.1 Pro has no
+Moonshot-run host there; its cheapest unquantized host (DeepInfra bf16,
+$1.90 / $9.50) is about 16 cents an episode, so it has no row.
+
 Gemini 3.x promotional rates expire 2026-12-31 (they double 2027-01-01):
 every `gemini-3.` key refuses to reserve after that date. Gemini 4 Argon and
 Carbon launch rates expire 2026-11-30 (they double 2026-12-01) and refuse the
@@ -89,6 +97,11 @@ PRICES = {
     "cf/openai/gpt-6-luna": (0.10, 0.01, 0.125, 0.50),
     "cf/anthropic/claude-haiku-5.5": (0.10, 0.01, 0.125, 0.50),
     "cf/google/gemini-3.8-flash": (0.75, 0.075, 0.75, 3.75),
+    # OpenRouter at the maker's own host, 2026-12-04; see the docstring.
+    "or/deepseek/deepseek-v4.1-flash-1017": (0.15, 0.003, 0.15, 0.60),
+    "or/minimax/minimax-m4": (0.80, 0.05, 0.80, 3.10),
+    "or/xiaomi/mimo-v2.6-pro": (0.435, 0.0036, 0.435, 0.87),
+    "or/z-ai/glm-5.3-flash": (0.15, 0.03, 0.15, 0.50),
     # Workers AI (token equivalents of neuron pricing), flat input.
     "@cf/google/gemma-4-26b-a4b-it": (0.10, 0.10, 0.10, 0.30),
     "@cf/qwen/qwen3-30b-a3b-fp8": (0.051, 0.051, 0.051, 0.335),

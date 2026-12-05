@@ -8,12 +8,15 @@ values (see eval/README.md for the matrix).
 
 from __future__ import annotations
 
+from budget import PRICES
+
 from . import systemone
 from .anthropic_messages import AnthropicMessagesAdapter
 from .base import Adapter, Answer, ContextExceeded, RateLimiter, http, safe_error
 from .cf_gateway_chat import CFGatewayChatAdapter, CFGatewayMessagesAdapter
 from .gemini import GeminiAdapter
 from .openai_responses import OpenAIResponsesAdapter
+from .openrouter import OpenRouterAdapter
 from .workers_ai import WorkersAIAdapter
 
 _ADAPTERS = [
@@ -70,6 +73,24 @@ _ADAPTERS = [
         context_limit=1_000_000,
         # Step 0: Google's completion_tokens excludes reasoning (19 + 76 = total - prompt).
         completion_includes_reasoning=False,
+    ),
+    # OpenRouter, each pinned to the maker's own host (2026-12-04 endpoints).
+    *(
+        OpenRouterAdapter(
+            "or/" + vendor,
+            vendor,
+            host=host,
+            price=(PRICES["or/" + vendor][0], PRICES["or/" + vendor][3]),
+            strict_schema=strict,
+            context_limit=context,
+        )
+        for vendor, host, strict, context in (
+            # DeepSeek's own host has no structured outputs: json_object.
+            ("deepseek/deepseek-v4.1-flash-1017", "deepseek", False, 1_048_576),
+            ("minimax/minimax-m4", "minimax", False, 1_000_000),
+            ("xiaomi/mimo-v2.6-pro", "xiaomi", True, 1_048_576),
+            ("z-ai/glm-5.3-flash", "z-ai", True, 1_048_576),
+        )
     ),
     # Workers AI (contexts from the model pages via providers.json).
     WorkersAIAdapter(

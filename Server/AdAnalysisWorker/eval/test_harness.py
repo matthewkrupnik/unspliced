@@ -14,7 +14,7 @@ from budget import MAX_AUTHORIZED_CAP, PRICES, Ledger, cost_usd, rates, verify
 EVAL = Path(__file__).resolve().parent
 # sha256 of json.dumps(budget.price_snapshot(), sort_keys=True, separators=(",", ":")).
 # A price edit must change this literal in the same commit (and reopen no ledger).
-PRICE_SNAPSHOT_SHA256 = "e852b0e1f9500df52f93bae2dc536f681bc43a75ed9489fe37f035ea4d11e83e"
+PRICE_SNAPSHOT_SHA256 = "0630a632d838a5e49411d8a3fcefbbeaa7440ece89cc73fe3ba3b8b82c14a928"
 DECISION_MODELS = {
     "@cf/cloudflare/clef",
     "@cf/cloudflare/clef-flash",
@@ -44,7 +44,7 @@ class PriceTableTests(unittest.TestCase):
 
     def test_bakeoff_rows_and_conventions(self):
         self.assertEqual(MAX_AUTHORIZED_CAP, 50)
-        self.assertEqual(len(PRICES), 31)
+        self.assertEqual(len(PRICES), 35)
         for model in DECISION_MODELS:
             row = PRICES[model]
             self.assertEqual(row[3], 0, model)
@@ -72,6 +72,11 @@ class PriceTableTests(unittest.TestCase):
         self.assertEqual(PRICES["gemini-4-neon"], (3, 0.15, 3, 15))
         self.assertEqual(PRICES["gemini-4-argon"], (2, 0.10, 2, 10))
         self.assertEqual(PRICES["gemini-4-carbon"], PRICES["gemini-4-argon"])
+        # 2026-12-04 OpenRouter rows: the maker-run host's endpoint price.
+        self.assertEqual(PRICES["or/deepseek/deepseek-v4.1-flash-1017"], (0.15, 0.003, 0.15, 0.60))
+        self.assertEqual(PRICES["or/minimax/minimax-m4"], (0.80, 0.05, 0.80, 3.10))
+        self.assertEqual(PRICES["or/xiaomi/mimo-v2.6-pro"], (0.435, 0.0036, 0.435, 0.87))
+        self.assertEqual(PRICES["or/z-ai/glm-5.3-flash"], (0.15, 0.03, 0.15, 0.50))
         # September rows unchanged.
         for model, row in SEPTEMBER_PRICES.items():
             self.assertEqual(list(PRICES[model]), row)

@@ -1,0 +1,85 @@
+{
+ "_note": "Publisher transcripts from each feed's <podcast:transcript> tag, chosen 2026-12-04. Run `bench.py fetch` to download them into corpus/real/ (not committed).",
+ "episodes": [
+  {
+   "name": "darknet-182",
+   "podcast": "Darknet Diaries",
+   "title": "182: Blackshades",
+   "published": "Tue, 03 Nov 2026 08:00:00 -0000",
+   "transcript_url": "https://f.prxu.org/7057/c0abbff3-ae98-4e23-a389-5ee0fd824f51/transcripts/673ef6c8-d8e1-4f97-8c6a-d7ac2ca2401a/darknet-diaries-ep182-blackshades.vtt",
+   "why": "No ad cues found: no-ad control"
+  },
+  {
+   "name": "acquired-the-home-depot",
+   "podcast": "Acquired",
+   "title": "The Home Depot",
+   "published": "Sun, 13 Sep 2026 20:35:03 -0700",
+   "transcript_url": "https://share.transistor.fm/s/8ecb4ed4/transcript.vtt",
+   "why": "3.5 hours (four windows), host-read sponsor segments"
+  },
+  {
+   "name": "sysk-the-galapagos",
+   "podcast": "Stuff You Should Know",
+   "title": "The Galapagos Affair",
+   "published": "Thu, 03 Dec 2026 10:00:00 +0000",
+   "transcript_url": "https://api.omny.fm/orgs/e73c998e-6e60-432f-8610-ae210140c5b1/clips/ff365423-c3f2-41cb-b81e-b501015b8afd/transcript?format=WebVTT&t=1794604268",
+   "why": "iHeart: inserted ads stripped, mostly a no-ad control"
+  },
+  {
+   "name": "heavyweight-71",
+   "podcast": "Heavyweight",
+   "title": "#71 La Fortitudo",
+   "published": "Thu, 05 Nov 2026 09:00:00 +0000",
+   "transcript_url": "https://api.omny.fm/orgs/e73c998e-6e60-432f-8610-ae210140c5b1/clips/329970e5-1cd3-4ba8-9f72-b4f900234493/transcript?format=WebVTT&t=1793844763",
+   "why": "Pushkin: 'after the break' lead-ins with the inserted ads stripped, Patreon outro"
+  },
+  {
+   "name": "cautionary-the-definitely",
+   "podcast": "Cautionary Tales with Tim Harford",
+   "title": "The Definitely Real Diaries of Fadolph Hitler - with Andrew Hunter Murray",
+   "published": "Fri, 04 Dec 2026 05:01:00 +0000",
+   "transcript_url": "https://api.omny.fm/orgs/e73c998e-6e60-432f-8610-ae210140c5b1/clips/13c64cc0-bf77-407a-9841-b51501415618/transcript?format=WebVTT&t=1796326715",
+   "why": "Pushkin: lead-ins, paid-feed (Patreon) pitch in the outro"
+  },
+  {
+   "name": "btb-czm-rewind-part-one",
+   "podcast": "Behind the Bastards",
+   "title": "CZM Rewind Part One: Curtis Yarvin: The Philosopher Behind J.D. Vance",
+   "published": "Tue, 24 Nov 2026 10:00:00 +0000",
+   "transcript_url": "https://api.omny.fm/orgs/e73c998e-6e60-432f-8610-ae210140c5b1/clips/e2c0624f-0f2f-436e-8e85-b50b01374f62/transcript?format=WebVTT&t=1795460393",
+   "why": "iHeart: jokey sponsor lead-ins, network promo outro"
+  },
+  {
+   "name": "talkpython-571",
+   "podcast": "Talk Python To Me",
+   "title": "#571: Hello Python 3.15, now we can use 3.11",
+   "published": "Fri, 04 Dec 2026 18:07:49 +0000",
+   "transcript_url": "https://talkpython.fm/episodes/show/571/hello-python-3.15-now-we-can-use-3.11.vtt",
+   "why": "Talk Python To Me: membership pitch, sponsor reads, sponsor talk in the interview"
+  },
+  {
+   "name": "talkpython-568",
+   "podcast": "Talk Python To Me",
+   "title": "#568: Cloudflare Python Workers",
+   "published": "Tue, 03 Nov 2026 20:33:06 +0000",
+   "transcript_url": "https://talkpython.fm/episodes/show/568/cloudflare-python-workers.vtt",
+   "why": "Talk Python To Me: sponsor reads"
+  },
+  {
+   "name": "podnews-fountain",
+   "podcast": "Podnews Weekly Review",
+   "title": "Fountain's smarter clipping service for your podcast",
+   "published": "Fri, 27 Nov 2026 14:00:00 +1000",
+   "transcript_url": "https://www.buzzsprout.com/1538779/20187028/transcript.vtt",
+   "why": "Long discussion about podcast advertising (editorial negatives), sponsor credit"
+  },
+  {
+   "name": "twsu-elon",
+   "podcast": "Tech Won't Save Us",
+   "title": "Elon Musk’s Autopilot Put Profit Before Safety w/ Ed Niedermeyer",
+   "published": "Thu, 03 Dec 2026 03:00:00 -0500",
+   "transcript_url": "https://www.buzzsprout.com/1004689/20205234/transcript.vtt",
+   "why": "Patreon pitches at the start and end"
+  }
+ ]
+}
