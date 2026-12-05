@@ -39,7 +39,6 @@ use worker::{
 };
 
 const AD_ANALYSIS_DB: &str = "AD_ANALYSIS_DB";
-const GEMINI_API_KEY: &str = "GEMINI_API_KEY";
 const AD_ANALYSIS_CLIENT_TOKEN: &str = "AD_ANALYSIS_CLIENT_TOKEN";
 const PUBLIC_AD_ANALYSIS_ENABLED: &str = "PUBLIC_AD_ANALYSIS_ENABLED";
 /// Kill switch for the internal transcription-chained surface, independent
@@ -75,7 +74,7 @@ pub async fn handle_request(mut req: Request, env: Env) -> Result<Response> {
         let policy = serving_policy(&env);
         let mut response = json_success(
             200,
-            &serde_json::json!({"message":"ok", "policy_revision": if policy == AnalysisPolicy::V3 {crate::policy::V3_REVISION} else {crate::types::POLICY_NAME}}),
+            &serde_json::json!({"message":"ok", "policy_revision": policy.revision()}),
         )?;
         response.headers_mut().set("cache-control", "no-store")?;
         return Ok(response);
@@ -459,7 +458,8 @@ async fn analyze_validated_request(
     usage_profile: UsageLimitProfile,
     subject: &str,
 ) -> Result<Response> {
-    let gemini_api_key = match required_secret(env, GEMINI_API_KEY) {
+    let policy = serving_policy(env);
+    let api_key = match required_secret(env, policy.api_key_secret()) {
         Ok(key) => key,
         Err(error) => return json_error(503, error),
     };
@@ -482,7 +482,6 @@ async fn analyze_validated_request(
         .await;
     }
 
-    let policy = serving_policy(env);
     let execution = match crate::execution::Execution::admit(
         env,
         usage_object_name,
@@ -506,6 +505,7 @@ async fn analyze_validated_request(
             .map(|value| value.to_string())
             .as_deref(),
     );
+    let flex = openai_flex(env);
     let outcome = if policy == AnalysisPolicy::V2 {
         match execution
             .dispatch(0, validated.estimate.estimated_input_tokens)
@@ -513,10 +513,11 @@ async fn analyze_validated_request(
         {
             Ok(()) => {
                 run_windows_analysis(
-                    &gemini_api_key,
+                    &api_key,
                     model,
                     validated.request,
                     policy,
+                    flex,
                     execution.clone(),
                 )
                 .await
@@ -525,10 +526,11 @@ async fn analyze_validated_request(
         }
     } else {
         run_windows_analysis(
-            &gemini_api_key,
+            &api_key,
             model,
             validated.request,
             policy,
+            flex,
             execution.clone(),
         )
         .await
@@ -697,7 +699,7 @@ async fn handle_install_delete(req: &mut Request, env: &Env) -> Result<Response>
 /// body can never reach the authorization check.
 async fn forward_job_poll(env: &Env, job_id: &str, subject: Option<String>) -> Result<Response> {
     let namespace = env.durable_object(JOB_BINDING)?;
-    let Some(names) = crate::policy::poll_object_names(job_id) else {
+    let Some(names) = crate::policy::poll_object_names(job_id, serving_policy(env)) else {
         return json_error_code(404, "job_not_found");
     };
     let body = serde_json::to_string(&JobDoPollRequest {
@@ -757,8 +759,16 @@ fn internal_post(url: &str, body: String) -> Result<Request> {
 }
 
 pub(crate) fn serving_policy(env: &Env) -> AnalysisPolicy {
+    let var = |name| env.var(name).ok().map(|v| v.to_string());
     AnalysisPolicy::resolve(
-        env.var(POLICY_ENV_VAR)
+        var(POLICY_ENV_VAR).as_deref(),
+        var(crate::policy::V3_MODEL_ENV_VAR).as_deref(),
+    )
+}
+
+pub(crate) fn openai_flex(env: &Env) -> bool {
+    crate::policy::openai_flex(
+        env.var(crate::policy::OPENAI_FLEX_ENV_VAR)
             .ok()
             .map(|v| v.to_string())
             .as_deref(),

@@ -36,10 +36,12 @@ pub(crate) async fn run_windows_analysis(
     model: &str,
     request: AdAnalysisRequest,
     policy: crate::policy::AnalysisPolicy,
+    openai_flex: bool,
     execution: std::rc::Rc<crate::execution::Execution>,
 ) -> std::result::Result<AdAnalysisResponse, UpstreamError> {
-    if policy == crate::policy::AnalysisPolicy::V3 {
-        return crate::v3_analysis::run(request, gemini_api_key, execution).await;
+    if policy.is_v3() {
+        return crate::v3_analysis::run(request, gemini_api_key, policy, openai_flex, execution)
+            .await;
     }
     let gemini_url = gemini_generate_content_url(model);
     let mut combined_model_output = ModelOutput::from_spans(Vec::new());
@@ -252,20 +254,34 @@ pub(crate) async fn call_gemini_once(
     payload_string: &str,
     timeout: Duration,
 ) -> std::result::Result<GeminiReply, UpstreamError> {
+    call_json_once(
+        ("x-goog-api-key", gemini_api_key),
+        gemini_url,
+        payload_string,
+        timeout,
+    )
+    .await
+}
+
+/// The same bounded exchange with any single auth header (OpenAI: bearer).
+pub(crate) async fn call_json_once(
+    auth: (&str, &str),
+    url: &str,
+    payload_string: &str,
+    timeout: Duration,
+) -> std::result::Result<GeminiReply, UpstreamError> {
     let headers = Headers::new();
     headers
         .set("content-type", JSON_CONTENT_TYPE)
         .map_err(worker_error)?;
-    headers
-        .set("x-goog-api-key", gemini_api_key)
-        .map_err(worker_error)?;
+    headers.set(auth.0, auth.1).map_err(worker_error)?;
 
     let mut init = RequestInit::new();
     init.with_method(Method::Post)
         .with_headers(headers)
         .with_body(Some(payload_string.into()));
 
-    let request = Request::new_with_init(gemini_url, &init).map_err(worker_error)?;
+    let request = Request::new_with_init(url, &init).map_err(worker_error)?;
     let controller = AbortController::default();
     let signal = controller.signal();
     let mut abort = AbortOnDrop(Some(controller));

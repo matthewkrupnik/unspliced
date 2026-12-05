@@ -84,6 +84,7 @@ for (const policy of ["v2", "v3"]) {
       bindings: {
         AD_ANALYSIS_POLICY: `promo_ad_breaks_${policy}`,
         AD_ANALYSIS_GEMINI_MODEL: "gemini-3.1-flash-lite",
+        AD_ANALYSIS_V3_MODEL: "gemini-3.8-flash",
         AD_ANALYSIS_CLIENT_TOKEN: bearer,
         GEMINI_API_KEY: "interruption-test-provider-key",
         PUBLIC_AD_ANALYSIS_ENABLED: "true",

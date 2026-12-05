@@ -20,7 +20,6 @@ use crate::route::JSON_CONTENT_TYPE;
 use crate::types::{ErrorResponse, GEMINI_MODEL_ENV_VAR};
 
 const JOB_STORAGE_KEY: &str = "job";
-const GEMINI_API_KEY: &str = "GEMINI_API_KEY";
 const INTERNAL_SUBMIT_PATH: &str = "/submit";
 const INTERNAL_POLL_PATH: &str = "/poll";
 
@@ -291,14 +290,15 @@ async fn run_job(
     execution: Rc<Execution>,
     policy: crate::policy::AnalysisPolicy,
 ) -> Result<()> {
-    let outcome = match env.secret(GEMINI_API_KEY) {
+    let outcome = match env.secret(policy.api_key_secret()) {
         Ok(secret) => {
-            let gemini_api_key = secret.to_string();
+            let api_key = secret.to_string();
             let model_value = env
                 .var(GEMINI_MODEL_ENV_VAR)
                 .ok()
                 .map(|value| value.to_string());
             let model = policy.model(model_value.as_deref());
+            let flex = crate::worker_app::openai_flex(&env);
             let outcome = if policy == crate::policy::AnalysisPolicy::V2 {
                 let estimate = crate::validation::validate_request(request.clone())
                     .map(|r| r.estimate.estimated_input_tokens)
@@ -306,10 +306,11 @@ async fn run_job(
                 match execution.dispatch(0, estimate).await {
                     Ok(()) => {
                         run_windows_analysis(
-                            &gemini_api_key,
+                            &api_key,
                             model,
                             request,
                             policy,
+                            flex,
                             execution.clone(),
                         )
                         .await
@@ -317,7 +318,7 @@ async fn run_job(
                     Err(error) => Err(error),
                 }
             } else {
-                run_windows_analysis(&gemini_api_key, model, request, policy, execution.clone())
+                run_windows_analysis(&api_key, model, request, policy, flex, execution.clone())
                     .await
             };
             match crate::execution::complete(outcome, &execution, policy).await {

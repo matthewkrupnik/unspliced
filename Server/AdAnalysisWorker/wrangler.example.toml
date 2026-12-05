@@ -27,6 +27,12 @@ INTERNAL_AD_ANALYSIS_ENABLED = "false"
 AD_ANALYSIS_GEMINI_MODEL = "gemini-3.5-flash"
 # Serving policy bundle: absent or unknown keeps v2; v3 pins its own model.
 AD_ANALYSIS_POLICY = "promo_ad_breaks_v3"
+# v3 model: gpt-6.1-terra (the default; needs OPENAI_API_KEY) or
+# gemini-3.8-flash (needs GEMINI_API_KEY). Each has its own job namespace.
+AD_ANALYSIS_V3_MODEL = "gpt-6.1-terra"
+# "true" tries OpenAI's half-price flex tier first on Terra, falling back to
+# the default tier; absent or anything else uses the default tier only.
+# AD_ANALYSIS_OPENAI_FLEX = "true"
 
 [[d1_databases]]
 binding = "AD_ANALYSIS_DB"
@@ -69,6 +75,12 @@ INTERNAL_AD_ANALYSIS_ENABLED = "false"
 AD_ANALYSIS_GEMINI_MODEL = "gemini-3.5-flash"
 # Serving policy bundle: absent or unknown keeps v2; v3 pins its own model.
 AD_ANALYSIS_POLICY = "promo_ad_breaks_v3"
+# v3 model: gpt-6.1-terra (the default; needs OPENAI_API_KEY) or
+# gemini-3.8-flash (needs GEMINI_API_KEY). Each has its own job namespace.
+AD_ANALYSIS_V3_MODEL = "gpt-6.1-terra"
+# "true" tries OpenAI's half-price flex tier first on Terra, falling back to
+# the default tier; absent or anything else uses the default tier only.
+# AD_ANALYSIS_OPENAI_FLEX = "true"
 
 [[env.prod-staging.d1_databases]]
 binding = "AD_ANALYSIS_DB"
@@ -115,6 +127,12 @@ AD_ANALYSIS_GEMINI_MODEL = "gemini-3.5-flash"
 # line and redeploy to return serving to v2; app builds that predate v3 support
 # treat a v3 result as outdated rather than skipping on it.
 AD_ANALYSIS_POLICY = "promo_ad_breaks_v3"
+# v3 model: gpt-6.1-terra (the default; needs OPENAI_API_KEY) or
+# gemini-3.8-flash (needs GEMINI_API_KEY). Each has its own job namespace.
+AD_ANALYSIS_V3_MODEL = "gpt-6.1-terra"
+# "true" tries OpenAI's half-price flex tier first on Terra, falling back to
+# the default tier; absent or anything else uses the default tier only.
+# AD_ANALYSIS_OPENAI_FLEX = "true"
 
 [[env.production.d1_databases]]
 binding = "AD_ANALYSIS_DB"

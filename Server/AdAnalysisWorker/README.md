@@ -3,7 +3,7 @@
 Self-hostable Cloudflare Worker code for detecting ad breaks from episode
 transcripts. The Worker uses App Attest for public clients, D1 for challenge
 state, Durable Objects for usage limits and asynchronous jobs, and a
-deployer-provided Gemini API key. Yarn is the command surface for Wrangler.
+deployer-provided OpenAI or Gemini API key. Yarn is the command surface for Wrangler.
 
 This public copy does not include deployed Worker names, routes, D1 IDs,
 Gemini credentials, bearer tokens, Cloudflare resources, or physical-device
@@ -20,7 +20,7 @@ cp wrangler.example.toml wrangler.toml
 
 Create your own D1 database, replace every `REPLACE_WITH_...` value, and keep
 `PUBLIC_AD_ANALYSIS_ENABLED` set to `false` until App Attest, D1 migrations,
-the Durable Object, Gemini, and abuse controls are ready.
+the Durable Object, the model provider key, and abuse controls are ready.
 
 `AD_ANALYSIS_POLICY` selects the serving policy bundle — a pinned
 prompt, validator, and model. `promo_ad_breaks_v3` is the recall-first bundle
@@ -28,14 +28,33 @@ and pins its own model, ignoring `AD_ANALYSIS_GEMINI_MODEL`; any absent or
 unrecognized value serves v2, which reads that model override. Changing the
 policy also changes the cache namespace.
 
-v3 sizes each Gemini call's timeout from the job's 570-second wall budget:
+`AD_ANALYSIS_V3_MODEL` picks v3's model. GPT-6.1 Terra is the default, chosen
+in the December 2026 OpenRouter bench (`openrouter_bench/`): it caught every
+break the reference model found, never failed an episode, and costs about a
+third of Gemini 3.8 Flash's January price. Set it to `gemini-3.8-flash` to
+serve Gemini instead. Each model has its own revision, job namespace, and
+handle tag, so switching never serves the other model's cached results, and
+jobs started on one stay pollable after a switch.
+
+Terra runs through OpenAI's Responses API with the same prompt, schema, and
+validator, translated the way the app's own-key OpenAI transport sends them.
+Every call uses OpenAI's default tier. Set `AD_ANALYSIS_OPENAI_FLEX = "true"`
+to try the flex tier (half price, lower priority) first: each window's first
+attempt then asks for flex, and if flex refuses for capacity, fails, or times
+out, the window's existing second attempt runs on the default tier. Repairs
+always use the default tier. Both tiers share Terra's job namespace, and each
+`ad_analysis_attempt` log line records its `service_tier`. Failure codes keep their shipped `gemini_*` names because
+released apps classify only those.
+
+v3 sizes each model call's timeout from the job's 570-second wall budget:
 120 seconds for up to four transcript windows, 91 for five to eight, and 60
 for nine. v2 keeps a 60-second cap.
 
 Set required secrets with Wrangler; never commit their values:
 
 ```sh
-yarn wrangler secret put GEMINI_API_KEY
+yarn wrangler secret put OPENAI_API_KEY   # v3 on GPT-6.1 Terra (the default)
+yarn wrangler secret put GEMINI_API_KEY   # v2, or v3 on gemini-3.8-flash
 yarn wrangler secret put CHALLENGE_SOURCE_HASH_KEY
 ```
 
@@ -143,7 +162,7 @@ characters:
 ## Security Defaults
 
 - Keep App Attest on public write endpoints.
-- Keep Gemini credentials and optional bearer tokens server-side.
+- Keep OpenAI and Gemini credentials and optional bearer tokens server-side.
 - Keep public analysis disabled until the deployment is complete.
 - Preserve request-size limits, transcript validation, challenge limits, and
   the Durable Object usage limiter.

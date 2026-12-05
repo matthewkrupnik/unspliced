@@ -3,7 +3,22 @@
 use crate::{promo_v3, types::AdAnalysisRequest};
 
 pub const POLICY_ENV_VAR: &str = "AD_ANALYSIS_POLICY";
+/// Picks the v3 model: `gemini-3.8-flash` serves Gemini; any other value,
+/// or none, serves GPT-6.1 Terra (2026-12-04 OpenRouter bench).
+pub const V3_MODEL_ENV_VAR: &str = "AD_ANALYSIS_V3_MODEL";
 pub const V3_MODEL: &str = "gemini-3.8-flash";
+pub const V3_TERRA_MODEL: &str = "gpt-6.1-terra";
+/// Terra's own namespace: same prompt and validator, different model and
+/// transport (OpenAI Responses). The service tier is not part of it: flex
+/// and default serve the same model, so their results are interchangeable.
+pub const V3_TERRA_REVISION: &str = "2026-12-04.1-terra-medium";
+/// `true` makes each Terra window's first attempt ask for OpenAI's flex
+/// tier; anything else, or nothing, uses the default tier throughout.
+pub const OPENAI_FLEX_ENV_VAR: &str = "AD_ANALYSIS_OPENAI_FLEX";
+
+pub fn openai_flex(value: Option<&str>) -> bool {
+    value.map(str::trim) == Some("true")
+}
 /// Bump for any deployed prompt/validator/model-setting change, even when
 /// schema stays v3. Transport changes also isolate cached failures.
 pub const V3_REVISION: &str = "2026-10-20.2-medium-timeout";
@@ -22,14 +37,39 @@ pub const V3_MAX_CALL_SECONDS: u64 = 120;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnalysisPolicy {
     V2,
+    /// promo_ad_breaks_v3 on Gemini 3.8 Flash.
     V3,
+    /// promo_ad_breaks_v3 on GPT-6.1 Terra.
+    V3Terra,
 }
 
 impl AnalysisPolicy {
-    pub fn resolve(value: Option<&str>) -> Self {
+    pub fn resolve(value: Option<&str>, v3_model: Option<&str>) -> Self {
         match value.map(str::trim) {
-            Some(promo_v3::POLICY) => Self::V3,
+            Some(promo_v3::POLICY) if v3_model.map(str::trim) == Some(V3_MODEL) => Self::V3,
+            Some(promo_v3::POLICY) => Self::V3Terra,
             _ => Self::V2,
+        }
+    }
+
+    pub fn is_v3(self) -> bool {
+        self != Self::V2
+    }
+
+    /// The Wrangler secret holding the serving model's provider key.
+    pub fn api_key_secret(self) -> &'static str {
+        match self {
+            Self::V3Terra => "OPENAI_API_KEY",
+            Self::V2 | Self::V3 => "GEMINI_API_KEY",
+        }
+    }
+
+    /// The revision recorded in accounting, failures and telemetry.
+    pub fn revision(self) -> &'static str {
+        match self {
+            Self::V2 => crate::types::POLICY_NAME,
+            Self::V3 => V3_REVISION,
+            Self::V3Terra => V3_TERRA_REVISION,
         }
     }
 
@@ -37,6 +77,7 @@ impl AnalysisPolicy {
         match self {
             Self::V2 => crate::types::resolve_gemini_model(v2_override),
             Self::V3 => V3_MODEL,
+            Self::V3Terra => V3_TERRA_MODEL,
         }
     }
 
@@ -44,6 +85,9 @@ impl AnalysisPolicy {
         match self {
             Self::V2 => crate::job::job_object_name(id),
             Self::V3 => format!("ad-analysis:v3:{V3_REVISION}:flash38-medium:w800:r1:job:{id}"),
+            Self::V3Terra => {
+                format!("ad-analysis:v3:{V3_TERRA_REVISION}:terra61-medium:w800:r1:job:{id}")
+            }
         }
     }
 
@@ -51,6 +95,7 @@ impl AnalysisPolicy {
         match self {
             Self::V2 => fingerprint.to_string(),
             Self::V3 => format!("a3.20261020b.{fingerprint}"),
+            Self::V3Terra => format!("a3.20261204t.{fingerprint}"),
         }
     }
 
@@ -101,8 +146,13 @@ impl AnalysisPolicy {
 
 /// Only known routing tags select bundles: each tag maps to exactly one
 /// revision namespace, and old tags keep resolving for their jobs' lifetimes.
-/// Untagged polls probe the pre-handle namespaces. No arbitrary DO names.
-pub fn poll_object_names(handle: &str) -> Option<Vec<String>> {
+/// Untagged polls probe the pre-handle namespaces plus the serving v3 one.
+/// No arbitrary DO names.
+pub fn poll_object_names(handle: &str, serving: AnalysisPolicy) -> Option<Vec<String>> {
+    if let Some(fingerprint) = handle.strip_prefix("a3.20261204t.") {
+        return crate::job::valid_fingerprint(fingerprint)
+            .then(|| vec![AnalysisPolicy::V3Terra.job_object_name(fingerprint)]);
+    }
     if let Some(fingerprint) = handle.strip_prefix("a3.20261020b.") {
         return crate::job::valid_fingerprint(fingerprint)
             .then(|| vec![AnalysisPolicy::V3.job_object_name(fingerprint)]);
@@ -131,11 +181,17 @@ pub fn poll_object_names(handle: &str) -> Option<Vec<String>> {
     }
     // Untagged clients submit to today's namespace. A superseded current
     // namespace leaves this list (as 0911.2 did at the 09-24 bump): its retained
-    // record would make every resubmitted fingerprint 409 ambiguous.
+    // record would make every resubmitted fingerprint 409 ambiguous. So only
+    // the serving v3 model's namespace is probed, never both.
+    let current_v3 = if serving == AnalysisPolicy::V3Terra {
+        AnalysisPolicy::V3Terra
+    } else {
+        AnalysisPolicy::V3
+    };
     Some(vec![
         crate::job::job_object_name(handle),
         legacy_v3_object_name(handle),
-        AnalysisPolicy::V3.job_object_name(handle),
+        current_v3.job_object_name(handle),
     ])
 }
 

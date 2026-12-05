@@ -501,11 +501,49 @@ fn serving_bundle_cache_and_quota_are_policy_specific() {
     use opencast_ad_analysis_worker::policy::{
         AnalysisPolicy, V3_INITIAL_ATTEMPTS, V3_MAX_BACKOFF_SECONDS, V3_MODEL, V3_REPAIR_ATTEMPTS,
     };
-    assert_eq!(AnalysisPolicy::resolve(None), AnalysisPolicy::V2);
-    assert_eq!(AnalysisPolicy::resolve(Some("typo")), AnalysisPolicy::V2);
+    assert_eq!(AnalysisPolicy::resolve(None, None), AnalysisPolicy::V2);
     assert_eq!(
-        AnalysisPolicy::resolve(Some(promo_v3::POLICY)),
+        AnalysisPolicy::resolve(Some("typo"), Some(V3_MODEL)),
+        AnalysisPolicy::V2
+    );
+    // v3 serves Terra unless the deployer names Gemini 3.8 Flash.
+    assert_eq!(
+        AnalysisPolicy::resolve(Some(promo_v3::POLICY), None),
+        AnalysisPolicy::V3Terra
+    );
+    assert_eq!(
+        AnalysisPolicy::resolve(Some(promo_v3::POLICY), Some(" gemini-3.8-flash ")),
         AnalysisPolicy::V3
+    );
+    assert_eq!(
+        AnalysisPolicy::resolve(Some(promo_v3::POLICY), Some("gpt-6.1-terra")),
+        AnalysisPolicy::V3Terra
+    );
+    assert_eq!(AnalysisPolicy::V3Terra.model(None), "gpt-6.1-terra");
+    // Flex is opt-in: only an explicit "true" turns it on.
+    assert!(opencast_ad_analysis_worker::policy::openai_flex(Some(
+        " true "
+    )));
+    for off in [None, Some(""), Some("false"), Some("1"), Some("TRUE")] {
+        assert!(!opencast_ad_analysis_worker::policy::openai_flex(off));
+    }
+    assert_eq!(AnalysisPolicy::V3Terra.api_key_secret(), "OPENAI_API_KEY");
+    assert_eq!(AnalysisPolicy::V3.api_key_secret(), "GEMINI_API_KEY");
+    assert_eq!(
+        AnalysisPolicy::V3Terra.revision(),
+        "2026-12-04.1-terra-medium"
+    );
+    assert_ne!(
+        AnalysisPolicy::V3Terra.revision(),
+        AnalysisPolicy::V3.revision()
+    );
+    assert_eq!(
+        AnalysisPolicy::V3Terra.call_timeout_seconds(types_max()),
+        AnalysisPolicy::V3.call_timeout_seconds(types_max())
+    );
+    assert_eq!(
+        AnalysisPolicy::V3Terra.admission_tokens(&request(), 42),
+        AnalysisPolicy::V3.admission_tokens(&request(), 42)
     );
     assert_eq!(
         AnalysisPolicy::V3.model(Some("gemini-3.1-flash-lite")),
@@ -691,4 +729,8 @@ fn source_size_and_finite_execution_allowance_have_different_meanings() {
     assert!(admitted.estimate.estimated_input_tokens <= 120_000);
     assert!(allowance > 120_000);
     assert!(allowance <= accounting::MAX_EXECUTION_INPUT_TOKENS);
+}
+
+fn types_max() -> usize {
+    opencast_ad_analysis_worker::types::MAX_SEGMENTS
 }

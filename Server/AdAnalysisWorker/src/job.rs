@@ -270,7 +270,8 @@ pub enum AlarmDecision {
 }
 
 pub fn valid_job_id(value: &str) -> bool {
-    crate::policy::poll_object_names(value).is_some()
+    // Any serving policy: only whether the handle names a namespace matters.
+    crate::policy::poll_object_names(value, crate::policy::AnalysisPolicy::V3).is_some()
 }
 
 pub fn valid_fingerprint(value: &str) -> bool {

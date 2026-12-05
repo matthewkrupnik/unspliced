@@ -6,6 +6,7 @@ pub mod accounting;
 pub mod failure;
 pub mod gemini;
 pub mod job;
+pub mod openai;
 pub mod policy;
 pub mod promo_v3;
 pub mod prompt;

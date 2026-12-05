@@ -33,11 +33,7 @@ impl Execution {
         let now = now_ms();
         let run_id = opencast_app_attest_core::random::random_urlsafe_token(24)
             .map_err(|_| unavailable())?;
-        let revision = if policy == crate::policy::AnalysisPolicy::V3 {
-            crate::policy::V3_REVISION
-        } else {
-            crate::types::POLICY_NAME
-        };
+        let revision = policy.revision();
         let legacy_caller: DailyUsage = post(
             env,
             caller_object,
@@ -313,14 +309,7 @@ pub(crate) async fn complete(
         Err(error) => {
             error.body.accounting = accounting.map(Box::new);
             if let Some(failure) = &mut error.body.failure {
-                failure.policy_revision = Some(
-                    if policy == crate::policy::AnalysisPolicy::V3 {
-                        crate::policy::V3_REVISION
-                    } else {
-                        crate::types::POLICY_NAME
-                    }
-                    .into(),
-                );
+                failure.policy_revision = Some(policy.revision().into());
             }
         }
     }

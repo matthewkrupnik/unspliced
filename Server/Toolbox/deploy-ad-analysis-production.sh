@@ -3,7 +3,8 @@
 # wrangler.production.toml. Safe to re-run: the D1 database and secrets that
 # already exist are kept. Run it in the toolbox from the repository root:
 #   scripts/server-toolbox.sh Server/Toolbox/deploy-ad-analysis-production.sh
-# The first run needs AD_ANALYSIS_GEMINI_API_KEY in Server/Toolbox/cloudflare.env.
+# The first run needs AD_ANALYSIS_OPENAI_API_KEY (v3 on GPT-6.1 Terra, the
+# default model) and AD_ANALYSIS_GEMINI_API_KEY in Server/Toolbox/cloudflare.env.
 set -euo pipefail
 
 root=/work
@@ -46,6 +47,17 @@ fi
 # wrangler deploy does not run migrations; applied ones are skipped.
 step "D1 migrations"
 wrangler d1 migrations apply "$database" --remote --config "$config"
+
+# Before the deploy: the default v3 model (GPT-6.1 Terra) fails every job
+# without it.
+if ! has_secret OPENAI_API_KEY; then
+  step "Setting OPENAI_API_KEY"
+  if [[ -z "${AD_ANALYSIS_OPENAI_API_KEY:-}" ]]; then
+    echo "Set AD_ANALYSIS_OPENAI_API_KEY in Server/Toolbox/cloudflare.env and run again." >&2
+    exit 1
+  fi
+  printf '%s' "$AD_ANALYSIS_OPENAI_API_KEY" | wrangler secret put OPENAI_API_KEY --config "$config"
+fi
 
 step "Deploying opencast-ad-analysis"
 wrangler deploy --config "$config"

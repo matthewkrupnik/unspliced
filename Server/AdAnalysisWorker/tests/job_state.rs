@@ -382,7 +382,7 @@ fn admission_window_releases_on_every_exit_path() {
 fn revision_handles_bind_old_completed_records_and_failures_stay_readable() {
     use opencast_ad_analysis_worker::policy::{self, AnalysisPolicy};
     let handle = AnalysisPolicy::V3.job_handle("fingerprint-123");
-    let names = policy::poll_object_names(&handle).unwrap();
+    let names = policy::poll_object_names(&handle, AnalysisPolicy::V3).unwrap();
     assert_eq!(
         names,
         vec![AnalysisPolicy::V3.job_object_name("fingerprint-123")]
@@ -391,41 +391,41 @@ fn revision_handles_bind_old_completed_records_and_failures_stay_readable() {
         names[0],
         AnalysisPolicy::V2.job_object_name("fingerprint-123")
     );
-    assert!(policy::poll_object_names("a3.unknown.fingerprint-123").is_none());
-    assert!(policy::poll_object_names("a3.20260911b.../escape").is_none());
+    assert!(policy::poll_object_names("a3.unknown.fingerprint-123", AnalysisPolicy::V3).is_none());
+    assert!(policy::poll_object_names("a3.20260911b.../escape", AnalysisPolicy::V3).is_none());
     assert_eq!(handle, "a3.20261020b.fingerprint-123");
     assert_eq!(
         names[0],
         "ad-analysis:v3:2026-10-20.2-medium-timeout:flash38-medium:w800:r1:job:fingerprint-123"
     );
     assert_eq!(
-        policy::poll_object_names("a3.20261020a.fingerprint-123").unwrap(),
+        policy::poll_object_names("a3.20261020a.fingerprint-123", AnalysisPolicy::V3).unwrap(),
         vec![
             "ad-analysis:v3:2026-10-20.1-low-thinking:flash38-low:w800:r1:job:fingerprint-123"
                 .to_string()
         ]
     );
-    assert!(policy::poll_object_names("a3.20261020b.../escape").is_none());
+    assert!(policy::poll_object_names("a3.20261020b.../escape", AnalysisPolicy::V3).is_none());
     let previous =
         "ad-analysis:v3:2026-09-24.1-dai-budget:flash38-medium:w800:r1:job:fingerprint-123";
     assert_eq!(
-        policy::poll_object_names("a3.20260924a.fingerprint-123").unwrap(),
+        policy::poll_object_names("a3.20260924a.fingerprint-123", AnalysisPolicy::V3).unwrap(),
         vec![previous.to_string()]
     );
-    let untagged = policy::poll_object_names("fingerprint-123").unwrap();
+    let untagged = policy::poll_object_names("fingerprint-123", AnalysisPolicy::V3).unwrap();
     assert!(!untagged.contains(&previous.to_string()));
     assert!(!untagged.iter().any(|name| name.contains("low-thinking")));
     assert_eq!(untagged.last(), Some(&names[0]));
-    assert!(policy::poll_object_names("a3.20261020a.../escape").is_none());
+    assert!(policy::poll_object_names("a3.20261020a.../escape", AnalysisPolicy::V3).is_none());
     assert_eq!(
-        policy::poll_object_names("a3.20260911b.fingerprint-123").unwrap(),
+        policy::poll_object_names("a3.20260911b.fingerprint-123", AnalysisPolicy::V3).unwrap(),
         vec![
             "ad-analysis:v3:2026-09-11.2-recovery:flash38-medium:w800:r1:job:fingerprint-123"
                 .to_string()
         ]
     );
     assert_eq!(
-        policy::poll_object_names("a3.20260911a.fingerprint-123").unwrap(),
+        policy::poll_object_names("a3.20260911a.fingerprint-123", AnalysisPolicy::V3).unwrap(),
         vec![
             "ad-analysis:v3:2026-09-11.1-word-boundaries:flash38-medium:w800:r1:job:fingerprint-123"
                 .to_string()
@@ -454,6 +454,35 @@ fn revision_handles_bind_old_completed_records_and_failures_stay_readable() {
         poll_decision(Some(&record), Some(STRANGER)),
         PollDecision::NotFound
     );
+}
+
+#[test]
+fn terra_has_its_own_namespace_and_untagged_polls_follow_the_serving_model() {
+    use opencast_ad_analysis_worker::policy::{self, AnalysisPolicy};
+    let handle = AnalysisPolicy::V3Terra.job_handle("fingerprint-123");
+    assert_eq!(handle, "a3.20261204t.fingerprint-123");
+    let terra =
+        "ad-analysis:v3:2026-12-04.1-terra-medium:terra61-medium:w800:r1:job:fingerprint-123";
+    // A tagged handle resolves to its own namespace whatever is serving now.
+    for serving in [
+        AnalysisPolicy::V3,
+        AnalysisPolicy::V3Terra,
+        AnalysisPolicy::V2,
+    ] {
+        assert_eq!(
+            policy::poll_object_names(&handle, serving).unwrap(),
+            vec![terra.to_string()]
+        );
+    }
+    assert!(policy::poll_object_names("a3.20261204t.../escape", AnalysisPolicy::V3Terra).is_none());
+    let flash = AnalysisPolicy::V3.job_object_name("fingerprint-123");
+    // Untagged polls probe only the serving v3 namespace, never both.
+    let untagged = policy::poll_object_names("fingerprint-123", AnalysisPolicy::V3Terra).unwrap();
+    assert_eq!(untagged.last(), Some(&terra.to_string()));
+    assert!(!untagged.contains(&flash));
+    let untagged = policy::poll_object_names("fingerprint-123", AnalysisPolicy::V3).unwrap();
+    assert_eq!(untagged.last(), Some(&flash));
+    assert!(!untagged.contains(&terra.to_string()));
 }
 
 #[test]

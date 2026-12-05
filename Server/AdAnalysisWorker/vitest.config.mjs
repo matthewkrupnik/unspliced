@@ -28,6 +28,8 @@ export default defineConfig(async () => {
             // env var selects the model, the outbound URL targets it, and
             // the response reports it.
             AD_ANALYSIS_GEMINI_MODEL: "gemini-3.1-flash-lite",
+            // The suite mocks Gemini; v3 otherwise defaults to GPT-6.1 Terra.
+            AD_ANALYSIS_V3_MODEL: "gemini-3.8-flash",
           },
         },
       }),

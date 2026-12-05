@@ -2,9 +2,9 @@ use futures_util::{stream::FuturesUnordered, StreamExt};
 use serde_json::json;
 use std::rc::Rc;
 
-use crate::analysis::{call_gemini_once, combine_usage, UpstreamError};
+use crate::analysis::{call_gemini_once, call_json_once, combine_usage, UpstreamError};
 use crate::execution::{failure, Execution};
-use crate::policy::{V3_INITIAL_ATTEMPTS, V3_MODEL, V3_THINKING};
+use crate::policy::{AnalysisPolicy, V3_INITIAL_ATTEMPTS, V3_THINKING};
 use crate::promo_v3::{self, Output, Validation};
 use crate::retry::{backoff_seconds, classify_http_status, RetryDecision};
 use crate::types::{
@@ -20,6 +20,8 @@ struct WindowOutcome {
 pub(crate) async fn run(
     request: AdAnalysisRequest,
     key: &str,
+    policy: AnalysisPolicy,
+    flex: bool,
     execution: Rc<Execution>,
 ) -> Result<AdAnalysisResponse, UpstreamError> {
     let windows = crate::v3_windowing::analysis_windows(&request);
@@ -30,7 +32,9 @@ pub(crate) async fn run(
         .by_ref()
         .take(crate::v3_windowing::CONCURRENT_WINDOWS)
     {
-        pending.push(analyze_window(index, window, key, &execution, single));
+        pending.push(analyze_window(
+            index, window, key, policy, flex, &execution, single,
+        ));
     }
     let mut outcomes = Vec::new();
     while let Some(outcome) = pending.next().await {
@@ -45,7 +49,9 @@ pub(crate) async fn run(
             }
         }
         if let Some((index, window)) = remaining.next() {
-            pending.push(analyze_window(index, window, key, &execution, single));
+            pending.push(analyze_window(
+                index, window, key, policy, flex, &execution, single,
+            ));
         }
     }
     outcomes.sort_by_key(|(index, _)| *index);
@@ -61,7 +67,7 @@ pub(crate) async fn run(
     // evidence intact; never buy a blanket episode replay or publish a subset.
     let mut validated = promo_v3::validate(&request, output);
     if !validated.is_complete() {
-        return Err(incomplete(&execution, &validated.issues));
+        return Err(incomplete(&execution, policy, &validated.issues));
     }
     notices.append(&mut validated.notices);
     notices.sort();
@@ -69,9 +75,9 @@ pub(crate) async fn run(
     Ok(AdAnalysisResponse {
         schema_version: SCHEMA_VERSION,
         request_id: request.request_id,
-        model: V3_MODEL.into(),
+        model: policy.model(None).into(),
         policy: promo_v3::POLICY.into(),
-        policy_revision: Some(crate::policy::V3_REVISION.into()),
+        policy_revision: Some(policy.revision().into()),
         accounting: None,
         spans: validated.spans,
         warnings: notices,
@@ -83,15 +89,19 @@ async fn analyze_window(
     index: usize,
     window: AdAnalysisRequest,
     key: &str,
+    policy: AnalysisPolicy,
+    flex: bool,
     execution: &Execution,
     single: bool,
 ) -> Result<(usize, WindowOutcome), UpstreamError> {
     let payload = promo_v3::payload(&window, Some(V3_THINKING));
     let mut first = call(
         key,
+        policy,
         &payload,
         index as u8 * 3,
         V3_INITIAL_ATTEMPTS,
+        flex && policy == AnalysisPolicy::V3Terra,
         execution,
     )
     .await?;
@@ -130,11 +140,14 @@ async fn analyze_window(
         .unwrap_or(json!({"unusable_previous_output": true}));
     let corrective =
         promo_v3::repair_payload(payload, &previous, &validation.issues).map_err(failure)?;
+    // A repair has a single attempt and no fallback slot: default tier only.
     let repaired = call(
         key,
+        policy,
         &corrective,
         index as u8 * 3 + 2,
         crate::policy::V3_REPAIR_ATTEMPTS,
+        false,
         execution,
     )
     .await?;
@@ -142,6 +155,7 @@ async fn analyze_window(
     let Some(output) = repaired.output else {
         return Err(incomplete(
             execution,
+            policy,
             &[repaired.issue.unwrap_or("v3_missing_output").into()],
         ));
     };
@@ -154,7 +168,7 @@ async fn analyze_window(
         checked.issues.push("v3_repair_lost_candidate".into());
     }
     if !checked.is_complete() {
-        return Err(incomplete(execution, &checked.issues));
+        return Err(incomplete(execution, policy, &checked.issues));
     }
     checked.notices.push("v3_semantic_repair".into());
     Ok((
@@ -167,24 +181,56 @@ async fn analyze_window(
     ))
 }
 
+/// `flex_first` (Terra with `AD_ANALYSIS_OPENAI_FLEX=true` only): the
+/// ladder's first attempt asks for OpenAI's flex tier and every later attempt
+/// for the default tier (see `openai.rs`).
+#[allow(clippy::too_many_arguments)]
 async fn call(
     key: &str,
+    policy: AnalysisPolicy,
     payload: &serde_json::Value,
     attempt_id: u8,
     attempts: usize,
+    flex_first: bool,
     execution: &Execution,
 ) -> Result<promo_v3::ParsedResponse, UpstreamError> {
-    let serialized = payload.to_string();
-    let estimate = (serialized.chars().count() as u64).div_ceil(4);
-    let url = crate::prompt::gemini_generate_content_url(V3_MODEL);
+    let terra = policy == AnalysisPolicy::V3Terra;
+    let model = policy.model(None);
+    let gemini_url = crate::prompt::gemini_generate_content_url(model);
+    let bearer = format!("Bearer {key}");
     for attempt in 0..attempts {
         let id = attempt_id + attempt as u8;
+        let tier = crate::openai::service_tier(flex_first, attempt);
+        let serialized = if terra {
+            crate::openai::responses_payload(model, payload, tier)
+                .ok_or_else(|| failure("v3_payload_unmappable"))?
+                .to_string()
+        } else {
+            payload.to_string()
+        };
+        let estimate = (serialized.chars().count() as u64).div_ceil(4);
         execution.dispatch(id, estimate).await?;
         let timeout = execution.call_timeout()?;
         let started = crate::execution::now_ms();
-        let response = call_gemini_once(key, &url, &serialized, timeout)
+        let reply = if terra {
+            call_json_once(
+                ("authorization", &bearer),
+                crate::openai::RESPONSES_URL,
+                &serialized,
+                timeout,
+            )
             .await
-            .map(|reply| (promo_v3::parse_response(&reply.text), reply));
+        } else {
+            call_gemini_once(key, &gemini_url, &serialized, timeout).await
+        };
+        let response = reply.map(|reply| {
+            let parsed = if terra {
+                crate::openai::parse_response(&reply.text)
+            } else {
+                promo_v3::parse_response(&reply.text)
+            };
+            (parsed, reply)
+        });
         // No transcript, API key, provider body, or caller identity in telemetry.
         let (status, outcome, usage) = match &response {
             Ok((parsed, reply)) => (Some(reply.status), "response", parsed.usage.as_ref()),
@@ -194,7 +240,8 @@ async fn call(
             "{}",
             serde_json::json!({
                 "event": "ad_analysis_attempt", "run_id": execution.run_id(),
-                "policy_revision": crate::policy::V3_REVISION, "model": V3_MODEL,
+                "policy_revision": policy.revision(), "model": model,
+                "service_tier": terra.then_some(tier),
                 "thinking": crate::policy::V3_THINKING, "attempt": id,
                 "elapsed_ms": crate::execution::now_ms().saturating_sub(started),
                 "timeout_ms": timeout.as_millis() as u64, "outcome": outcome,
@@ -209,12 +256,18 @@ async fn call(
                 if (200..300).contains(&reply.status) {
                     return Ok(parsed);
                 }
-                let error = crate::gemini::parse_error_envelope(&reply.text);
-                match classify_http_status(
-                    reply.status,
-                    reply.retry_after.as_deref(),
-                    error.as_ref(),
-                ) {
+                let decision = if terra {
+                    crate::openai::classify_http_status(
+                        reply.status,
+                        reply.retry_after.as_deref(),
+                        &reply.text,
+                        tier == crate::openai::FLEX_TIER,
+                    )
+                } else {
+                    let error = crate::gemini::parse_error_envelope(&reply.text);
+                    classify_http_status(reply.status, reply.retry_after.as_deref(), error.as_ref())
+                };
+                match decision {
                     RetryDecision::HardQuota => return Err(failure("gemini_quota_exhausted")),
                     RetryDecision::DoNotRetry => return Err(failure("gemini_http_error")),
                     RetryDecision::Retry {
@@ -237,13 +290,13 @@ async fn call(
     Err(failure("gemini_retry_exhausted"))
 }
 
-fn incomplete(execution: &Execution, issues: &[String]) -> UpstreamError {
+fn incomplete(execution: &Execution, policy: AnalysisPolicy, issues: &[String]) -> UpstreamError {
     // Codes/IDs only; bounded independently of provider/transcript size.
     worker::console_error!(
         "{}",
         serde_json::json!({
             "event": "ad_analysis_incomplete", "run_id": execution.run_id(),
-            "policy_revision": crate::policy::V3_REVISION,
+            "policy_revision": policy.revision(),
             "issues": issues.iter().take(64).collect::<Vec<_>>(),
         })
     );
