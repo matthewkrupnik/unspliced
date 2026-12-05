@@ -1101,7 +1101,11 @@ final class OpenCastAppModel {
                 return
             }
             if let finishedPlaylistID,
-               restartPlaylistFromBeginning(finishedPlaylistID, modelContext: modelContext) {
+               restartPlaylistFromBeginning(
+                   finishedPlaylistID,
+                   excluding: episode.id.rawValue,
+                   modelContext: modelContext
+               ) {
                 return
             }
         case .stop:
@@ -1112,15 +1116,18 @@ final class OpenCastAppModel {
     }
 
     /// Loops a playlist whose last queued episode just finished: starts its
-    /// first listed episode again and queues the rest behind it in rule
-    /// order. A rule for unplayed episodes no longer lists the finished ones,
-    /// so this replays only what was skipped or played elsewhere; a played
-    /// episode resumes from the start.
-    private func restartPlaylistFromBeginning(_ playlistID: String, modelContext: ModelContext) -> Bool {
-        guard let summary = playlist(playlistID) else {
-            return false
-        }
-        let episodes = smartPlaylistEvaluation(for: summary).episodes.prefix(Self.smartPlaylistQueueLimit)
+    /// first unplayed episode, as Play does, and queues the rest of its
+    /// unplayed episodes behind it in rule order, so only what was skipped
+    /// or added since plays again. The episode that just finished is left
+    /// out even if its played state failed to save; with nothing left,
+    /// playback stops.
+    private func restartPlaylistFromBeginning(
+        _ playlistID: String,
+        excluding finishedEpisodeID: String,
+        modelContext: ModelContext
+    ) -> Bool {
+        let episodes = playlistPlaybackCandidates(playlistID, smartLimit: Self.smartPlaylistQueueLimit)
+            .filter { $0.episodeID != finishedEpisodeID }
         guard let first = episodes.first else {
             return false
         }
@@ -1130,7 +1137,7 @@ final class OpenCastAppModel {
             presentsNowPlaying: false,
             modelContext: modelContext
         ) {
-            episodes.dropFirst().filter { $0.episodeID != first.episodeID }
+            Array(episodes.dropFirst())
         }
     }
 

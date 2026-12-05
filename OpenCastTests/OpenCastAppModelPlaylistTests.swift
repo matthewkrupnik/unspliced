@@ -1162,6 +1162,52 @@ struct OpenCastAppModelPlaylistTests {
 
     // MARK: - Manual order
 
+    @Test("At the playlist's end the loop starts the first unplayed row, never the episode that just finished")
+    func loopStartsFirstUnplayedEpisode() async throws {
+        let fixture = try await makePlayableFixture()
+        let appModel = fixture.appModel
+        let context = fixture.context
+        // "second" is played by the fixture.
+        let first = try #require(appModel.episodeSnapshot(for: "first"))
+        #expect(appModel.library.markEpisodePlayed(first, modelContext: context))
+        // An All Episodes rule keeps the finished and played episodes listed.
+        let smart = try createSmartPlaylist(
+            PlaylistRule(podcastIDs: [Self.podcastID], status: .all, manualOrder: ["fourth", "first", "third", "second", "silent"]),
+            appModel: appModel,
+            context: context
+        )
+        #expect(appModel.playPlaylistEpisode("fourth", in: smart.playlistID, modelContext: context))
+        #expect(appModel.upNextQueue.clear(modelContext: context))
+        let fourth = try #require(appModel.playback.currentEpisode)
+
+        appModel.playback.seek(to: 60)
+        appModel.handlePlaybackEpisodeFinished(fourth, policy: .advanceIfQueued, modelContext: context)
+
+        #expect(appModel.playback.currentEpisode?.id.rawValue == "third")
+        #expect(appModel.currentPlaylistRemainder.map(\.episodeID) == ["silent"])
+    }
+
+    @Test("A playlist whose only listed episode just finished stops instead of replaying it")
+    func loopStopsWhenOnlyFinishedEpisodeIsListed() async throws {
+        let fixture = try await makePlayableFixture()
+        let appModel = fixture.appModel
+        let context = fixture.context
+        let smart = try createSmartPlaylist(
+            PlaylistRule(podcastIDs: [Self.podcastID], status: .all, limit: 1, manualOrder: ["fourth", "first", "second", "third", "silent"]),
+            appModel: appModel,
+            context: context
+        )
+        #expect(appModel.smartPlaylistEvaluation(for: smart).episodes.map(\.episodeID) == ["fourth"])
+        #expect(appModel.playPlaylist(smart.playlistID, modelContext: context))
+        let fourth = try #require(appModel.playback.currentEpisode)
+        #expect(fourth.id.rawValue == "fourth")
+
+        appModel.playback.seek(to: 60)
+        appModel.handlePlaybackEpisodeFinished(fourth, policy: .advanceIfQueued, modelContext: context)
+
+        #expect(appModel.playback.currentEpisode == nil)
+    }
+
     @Test("Dragging saves the listed order, moved, as the playlist's manual order")
     func dragSavesManualOrder() async throws {
         let fixture = try await makePlayableFixture()
