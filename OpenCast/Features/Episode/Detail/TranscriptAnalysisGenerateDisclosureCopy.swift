@@ -5,7 +5,7 @@ enum TranscriptAnalysisGenerateDisclosureCopy {
 
     nonisolated static func confirmationBody() -> String {
         var lines = [
-            "This episode’s transcript text is sent to the AI provider you chose, using your key, to generate chapters and a summary. Without a key, it goes to Google Gemini with this app’s built-in key. Your audio is never sent.",
+            "This episode’s transcript text is sent to the AI provider you chose, using your key, to generate chapters and a summary. Your audio is never sent.",
             "Results are saved on this device."
         ]
         if TranscriptAnalysisFeatureFlags.chargesTranscriptionMinutes {

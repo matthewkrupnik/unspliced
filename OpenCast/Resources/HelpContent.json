@@ -45,7 +45,7 @@
         },
         {
           "type": "paragraph",
-          "text": "Detect Ads transcribes the episode with the speech model on your device. Your device then sends the transcript text to Google Gemini or OpenAI with the API key you add in Settings › AI Services. Without a key of your own, it sends the transcript text to Unspliced's ad detection service, which asks Google Gemini and keeps the result for 24 hours. The audio itself never leaves your device."
+          "text": "Detect Ads transcribes the episode with the speech model on your device. Your device then sends the transcript text to Google Gemini or OpenAI with the API key you add in Settings › AI Services. Without a key of your own, it sends the transcript text to Unspliced's ad detection service, which asks Google Gemini or OpenAI and keeps the result for 24 hours. The audio itself never leaves your device."
         },
         {
           "type": "paragraph",
@@ -96,7 +96,7 @@
         },
         {
           "type": "paragraph",
-          "text": "If **Settings › AI Services** has a section titled **Model**, it lists every model your saved keys can use, and you choose one for ad detection and one for Chapters & Summary: with a Google key, Gemini 3.8 Flash or Gemini 4 Hydrogen; with an OpenAI key, GPT-6.1 Sol. **About the Models** shows each model's price, strengths and weaknesses. If the section is titled **Provider** instead, each provider offers one model and you choose the provider."
+          "text": "If **Settings › AI Services** has a section titled **Model**, it lists every model your saved keys can use, and you choose one for ad detection and one for Chapters & Summary. **About the Models** shows each model's price, strengths and weaknesses. If the section is titled **Provider** instead, each provider offers one model and you choose the provider."
         },
         {
           "type": "heading",
@@ -112,7 +112,7 @@
         },
         {
           "type": "paragraph",
-          "text": "Your provider bills your own account at its API prices. In opencast's own testing, ad detection costs about 6 cents an episode with Gemini 3.8 Flash, about 12 cents from January 1, 2027, when Google's price for it doubles, and about 6 cents with GPT-6.1 Sol. Gemini 4 Hydrogen, offered where the section is titled **Model**, costs about 9 cents an episode. Settings › AI Services shows the tokens your provider reported for runs on your key, the last run and this month's total, counted on your device. Your provider's dashboard is the bill."
+          "text": "Your provider bills your own account at its API prices. **About the Models** shows an estimated price for each model. Settings › AI Services shows the tokens your provider reported for runs on your key, the last run and this month's total, counted on your device. Your provider's dashboard is the bill."
         },
         {
           "type": "heading",

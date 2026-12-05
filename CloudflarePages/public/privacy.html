@@ -37,7 +37,7 @@
             <h2>Ad detection</h2>
             <p>To find the ads in an episode, the app sends the episode's transcript text, with the episode and podcast titles, to an AI service. No name, email address, contacts or location is sent.</p>
             <ul>
-                <li><strong>Without your own key</strong>, the transcript goes to our ad detection server, which runs on Cloudflare and passes it to Google Gemini under the paid Gemini API terms, so Google doesn't use it to improve its products. The request carries a random identifier created when you install the app and an Apple App Attest check, which we use only to confirm the request comes from the genuine app and to apply daily usage limits. The server deletes each job and its transcript within 24 hours.</li>
+                <li><strong>Without your own key</strong>, the transcript goes to our ad detection server, which runs on Cloudflare and passes it to Google Gemini or OpenAI under their paid API terms, so neither uses it to improve its products. The request carries a random identifier created when you install the app and an Apple App Attest check, which we use only to confirm the request comes from the genuine app and to apply daily usage limits. The server deletes each job and its transcript within 24 hours.</li>
                 <li><strong>With your own Google Gemini or OpenAI key</strong> (Settings › AI Services), the transcript goes straight from your device to that provider under your account and its privacy policy. It doesn't pass through our server. Your key stays on your device.</li>
             </ul>
             <p>Chapters &amp; Summary works only with your own key, in the same way.</p>
