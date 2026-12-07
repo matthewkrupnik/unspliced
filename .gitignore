@@ -10,6 +10,8 @@ xcuserdata/
 .build/
 .swiftpm/
 Package.resolved
+# Xcode Cloud builds with automatic resolution off, so the app's pins must be committed.
+!opencast.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 
 # macOS
 .DS_Store
