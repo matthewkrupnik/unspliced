@@ -13,17 +13,17 @@ enum OpenCastUITestAdFreePassPresentationOverride {
         case "idle":
             return .idle
         case "consent", "model-consent":
-            return .awaitingModelConsent(byteCount: 629_482_970)
+            return .awaitingModelConsent(byteCount: 464_432_009)
         case "downloading":
             return .downloadingEpisode
         case "installing":
             return .installingModel(OpenCastWhisperModelInstallProgress(
-                modelIdentifier: OpenCastWhisperModel.largeV3.rawValue,
-                version: OpenCastWhisperModel.largeV3.defaultRemoteVersion,
+                modelIdentifier: OpenCastWhisperModel.parakeetV2.rawValue,
+                version: OpenCastWhisperModel.parakeetV2.defaultRemoteVersion,
                 completedFileCount: 2,
                 totalFileCount: 5,
                 completedByteCount: 190_000_000,
-                totalByteCount: 629_482_970,
+                totalByteCount: 464_432_009,
                 currentFilePath: "model.bin"
             ))
         case "checking":

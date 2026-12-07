@@ -37,7 +37,7 @@ struct OpenCastRemoteModelTests {
         let manifest = try JSONDecoder().decode(RemoteWhisperModelManifest.self, from: data)
 
         #expect(manifest.schemaVersion == 1)
-        #expect(manifest.models[0].modelID == OpenCastWhisperModel.largeV3.rawValue)
+        #expect(manifest.models[0].modelID == "openai_whisper-large-v3-v20240930_626MB")
         #expect(manifest.models[0].files[0].urlPath.hasPrefix("/v1/models/assets/"))
     }
 
@@ -50,8 +50,8 @@ struct OpenCastRemoteModelTests {
             try? FileManager.default.removeItem(at: root)
         }
         let installDirectory = root
-            .appending(path: OpenCastWhisperModel.largeV3.rawValue)
-            .appending(path: OpenCastWhisperModel.largeV3.defaultRemoteVersion)
+            .appending(path: OpenCastWhisperModel.parakeetV2.rawValue)
+            .appending(path: OpenCastWhisperModel.parakeetV2.defaultRemoteVersion)
         try FileManager.default.createDirectory(
             at: installDirectory.appending(path: "model"),
             withIntermediateDirectories: true
@@ -62,6 +62,7 @@ struct OpenCastRemoteModelTests {
         )
 
         let locator = DownloadedWhisperModelLocator(
+            model: .parakeetV2,
             installStore: OpenCastWhisperModelInstallStore(rootDirectory: root)
         )
 
@@ -71,8 +72,8 @@ struct OpenCastRemoteModelTests {
         } catch let error as OpenCastTranscriptionError {
             #expect(
                 error == .modelNotInstalled(
-                    modelIdentifier: OpenCastWhisperModel.largeV3.rawValue,
-                    version: OpenCastWhisperModel.largeV3.defaultRemoteVersion
+                    modelIdentifier: OpenCastWhisperModel.parakeetV2.rawValue,
+                    version: OpenCastWhisperModel.parakeetV2.defaultRemoteVersion
                 )
             )
         } catch {
@@ -83,6 +84,7 @@ struct OpenCastRemoteModelTests {
     @Test("Downloaded locator reports missing install")
     func downloadedLocatorReportsMissingInstall() {
         let locator = DownloadedWhisperModelLocator(
+            model: .parakeetV2,
             installStore: OpenCastWhisperModelInstallStore(
                 rootDirectory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             )
@@ -94,8 +96,8 @@ struct OpenCastRemoteModelTests {
         } catch let error as OpenCastTranscriptionError {
             #expect(
                 error == .modelNotInstalled(
-                    modelIdentifier: OpenCastWhisperModel.largeV3.rawValue,
-                    version: OpenCastWhisperModel.largeV3.defaultRemoteVersion
+                    modelIdentifier: OpenCastWhisperModel.parakeetV2.rawValue,
+                    version: OpenCastWhisperModel.parakeetV2.defaultRemoteVersion
                 )
             )
         } catch {
@@ -159,10 +161,10 @@ struct OpenCastRemoteModelTests {
 
     @Test("Pinned manifest is internally consistent")
     func pinnedManifestIsInternallyConsistent() async throws {
-        let model = OpenCastPinnedWhisperModelManifest.largeV3
+        let model = OpenCastPinnedWhisperModelManifest.parakeetV2
 
-        #expect(model.modelID == OpenCastWhisperModel.largeV3.rawValue)
-        #expect(model.version == OpenCastWhisperModel.largeV3.defaultRemoteVersion)
+        #expect(model.modelID == OpenCastWhisperModel.parakeetV2.rawValue)
+        #expect(model.version == OpenCastWhisperModel.parakeetV2.defaultRemoteVersion)
         #expect(OpenCastRemoteModelTreeHash.hash(files: model.files) == model.treeSHA256)
         #expect(model.files.reduce(0) { $0 + $1.byteCount } == model.totalByteCount)
         #expect(model.files.allSatisfy { $0.sha256.count == 64 })
@@ -172,21 +174,14 @@ struct OpenCastRemoteModelTests {
     @Test("Pinned manifest downloads from commit-pinned Hugging Face paths")
     func pinnedManifestDownloadsFromCommitPinnedHuggingFacePaths() throws {
         let configuration = OpenCastRemoteModelGatewayConfiguration()
-        let whisperKitPrefix = "https://huggingface.co/argmaxinc/whisperkit-coreml/resolve/"
-            + OpenCastPinnedWhisperModelManifest.whisperKitRevision
-            + "/openai_whisper-large-v3-v20240930_626MB/"
-        let tokenizerPrefix = "https://huggingface.co/openai/whisper-large-v3/resolve/"
-            + OpenCastPinnedWhisperModelManifest.tokenizerRevision + "/"
+        let prefix = "https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v2-coreml/resolve/"
+            + OpenCastPinnedWhisperModelManifest.parakeetRevision + "/"
 
-        #expect(OpenCastPinnedWhisperModelManifest.whisperKitRevision.count == 40)
-        #expect(OpenCastPinnedWhisperModelManifest.tokenizerRevision.count == 40)
-        for file in OpenCastPinnedWhisperModelManifest.largeV3.files {
+        #expect(OpenCastPinnedWhisperModelManifest.parakeetRevision.count == 40)
+        for file in OpenCastPinnedWhisperModelManifest.parakeetV2.files {
             let url = try configuration.assetURL(forPath: file.urlPath).absoluteString
-            if file.path.hasPrefix("model/") {
-                #expect(url == whisperKitPrefix + file.path.dropFirst("model/".count))
-            } else {
-                #expect(url == tokenizerPrefix + file.path.dropFirst("tokenizer/".count))
-            }
+            let repoPath = file.path.split(separator: "/", maxSplits: 1)[1]
+            #expect(url == prefix + repoPath)
         }
     }
 
@@ -206,9 +201,9 @@ struct OpenCastRemoteModelTests {
         )
 
         let location = try await installer.install(manifest: fixture.manifest)
-        let resolved = try DownloadedWhisperModelLocator(installStore: installStore).modelLocation()
+        let resolved = try DownloadedWhisperModelLocator(model: .parakeetV2, installStore: installStore).modelLocation()
 
-        #expect(location.modelIdentifier == OpenCastWhisperModel.largeV3.rawValue)
+        #expect(location.modelIdentifier == OpenCastWhisperModel.parakeetV2.rawValue)
         #expect(resolved.modelFolder == location.modelFolder)
         #expect(FileManager.default.fileExists(atPath: location.modelFolder.appending(path: "config.json").path))
         #expect(FileManager.default.fileExists(atPath: location.tokenizerFolder.appending(path: "tokenizer.json").path))
@@ -360,29 +355,29 @@ struct OpenCastRemoteModelTests {
     }
 
     @Test(
-        "Optional large-v3 pinned Hugging Face install probe",
-        .enabled(if: ProcessInfo.processInfo.environment["OPENCAST_TRANSCRIPTION_INSTALL_LARGE_V3"] == "1")
+        "Optional Parakeet pinned Hugging Face install probe",
+        .enabled(if: ProcessInfo.processInfo.environment["OPENCAST_TRANSCRIPTION_INSTALL_PARAKEET"] == "1")
     )
-    func optionalLargeV3PinnedHuggingFaceInstallProbe() async throws {
+    func optionalParakeetPinnedHuggingFaceInstallProbe() async throws {
 
         let installer = OpenCastWhisperModelInstaller()
         let start = ContinuousClock().now
         let location = try await installer.install { progress in
             print(
-                "large-v3 install progress: \(progress.completedByteCount)/\(progress.totalByteCount) bytes, file \(progress.completedFileCount)/\(progress.totalFileCount)"
+                "Parakeet install progress: \(progress.completedByteCount)/\(progress.totalByteCount) bytes, file \(progress.completedFileCount)/\(progress.totalFileCount)"
             )
         }
         let elapsed = start.duration(to: ContinuousClock().now).timeInterval
         let summary = try installer.installStore.installedSummary(
-            modelIdentifier: OpenCastWhisperModel.largeV3.rawValue,
-            version: OpenCastWhisperModel.largeV3.defaultRemoteVersion
+            modelIdentifier: OpenCastWhisperModel.parakeetV2.rawValue,
+            version: OpenCastWhisperModel.parakeetV2.defaultRemoteVersion
         )
 
         print(
-            "large-v3 install complete: model=\(location.modelIdentifier) bytes=\(summary.totalByteCount) tree=\(summary.treeSHA256) elapsed=\(elapsed)"
+            "Parakeet install complete: model=\(location.modelIdentifier) bytes=\(summary.totalByteCount) tree=\(summary.treeSHA256) elapsed=\(elapsed)"
         )
 
-        #expect(location.modelIdentifier == OpenCastWhisperModel.largeV3.rawValue)
+        #expect(location.modelIdentifier == OpenCastWhisperModel.parakeetV2.rawValue)
         #expect(summary.totalByteCount > 0)
     }
 

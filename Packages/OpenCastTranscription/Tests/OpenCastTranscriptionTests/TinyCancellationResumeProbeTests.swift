@@ -5,7 +5,7 @@ import Testing
 
 /// Opt-in real-model gate for the exact-output stack: cancel after the
 /// first durable checkpoint, resume from it, and verify the stitched segments
-/// cover the clip with no gaps or duplicates. Requires the local large-v3 model:
+/// cover the clip with no gaps or duplicates. Requires the local tiny.en model:
 /// OPENCAST_TINY_RESUME_PROBE=1 OPENCAST_TRANSCRIPTION_AUDIO=<file>.
 @Suite("Cancellation and resume probe")
 struct TinyCancellationResumeProbeTests {
@@ -19,7 +19,7 @@ struct TinyCancellationResumeProbeTests {
 
         let clipEnd: TimeInterval = 120
         let audioURL = URL(fileURLWithPath: audioPath)
-        let service = OpenCastTranscriptionService(modelLocator: DownloadedWhisperModelLocator(model: .largeV3))
+        let service = OpenCastTranscriptionService(modelLocator: DownloadedWhisperModelLocator(model: .tinyEnglish))
 
         func request(resumeStart: TimeInterval?) -> OpenCastLongFormTranscriptionRequest {
             OpenCastLongFormTranscriptionRequest(
@@ -29,8 +29,8 @@ struct TinyCancellationResumeProbeTests {
                 sourceAudioURL: audioURL.absoluteString,
                 sourceFileByteCount: 0,
                 sourceFileSHA256: "probe",
-                modelIdentifier: OpenCastWhisperModel.largeV3.rawValue,
-                modelVersion: OpenCastWhisperModel.largeV3.defaultRemoteVersion,
+                modelIdentifier: OpenCastWhisperModel.tinyEnglish.rawValue,
+                modelVersion: OpenCastWhisperModel.tinyEnglish.defaultRemoteVersion,
                 modelTreeSHA256: "probe"
             )
         }

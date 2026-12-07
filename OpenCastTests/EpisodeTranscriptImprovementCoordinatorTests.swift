@@ -115,8 +115,8 @@ struct EpisodeTranscriptImprovementCoordinatorTests {
             localFileURL: harness.localFileURL,
             engine: .whisper,
             modelIdentity: EpisodeTranscriptionModelIdentity(
-                modelIdentifier: OpenCastWhisperModel.largeV3.rawValue,
-                version: OpenCastWhisperModel.largeV3.defaultRemoteVersion,
+                modelIdentifier: OpenCastWhisperModel.parakeetV2.rawValue,
+                version: OpenCastWhisperModel.parakeetV2.defaultRemoteVersion,
                 treeSHA256: String(repeating: "b", count: 64)
             ),
             languageCode: "en",
@@ -192,8 +192,8 @@ struct EpisodeTranscriptImprovementCoordinatorTests {
             localFileURL: localFileURL,
             engine: .whisper,
             modelIdentity: EpisodeTranscriptionModelIdentity(
-                modelIdentifier: OpenCastWhisperModel.largeV3.rawValue,
-                version: OpenCastWhisperModel.largeV3.defaultRemoteVersion,
+                modelIdentifier: OpenCastWhisperModel.parakeetV2.rawValue,
+                version: OpenCastWhisperModel.parakeetV2.defaultRemoteVersion,
                 treeSHA256: String(repeating: "b", count: 64)
             ),
             languageCode: "en",

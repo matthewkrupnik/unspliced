@@ -12,6 +12,11 @@ let package = Package(
         .library(name: "OpenCastTranscription", targets: ["OpenCastTranscription"]),
         .executable(name: "OpenCastTranscriptionExport", targets: ["OpenCastTranscriptionExport"])
     ],
+    dependencies: [
+        // Parakeet runtime for the downloadable Accurate model. No traits: ASR only,
+        // without TTS, diarization or the prebuilt text-normalization binary.
+        .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.18.5", traits: [])
+    ],
     targets: [
         .target(
             name: "ArgmaxCore",
@@ -24,7 +29,10 @@ let package = Package(
         ),
         .target(
             name: "OpenCastTranscription",
-            dependencies: ["WhisperKit"],
+            dependencies: [
+                "WhisperKit",
+                .product(name: "FluidAudio", package: "FluidAudio")
+            ],
             exclude: [
                 "Resources/Models",
                 "Resources/Tokenizers"
@@ -44,7 +52,8 @@ let package = Package(
             dependencies: [
                 "ArgmaxCore",
                 "WhisperKit",
-                "OpenCastTranscription"
+                "OpenCastTranscription",
+                .product(name: "FluidAudio", package: "FluidAudio")
             ],
             // No `resources:` here on purpose: a test-target resource bundle
             // generates a test-local `Bundle.module` that shadows the main

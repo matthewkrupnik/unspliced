@@ -1,0 +1,13 @@
+Parakeet TDT 0.6B v2
+Copyright NVIDIA Corporation.
+
+The Accurate transcript model is NVIDIA's parakeet-tdt-0.6b-v2
+(https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2), licensed under the
+Creative Commons Attribution 4.0 International License (CC BY 4.0):
+https://creativecommons.org/licenses/by/4.0/
+
+Changes: converted to Core ML, with an 8-bit encoder, by FluidInference
+(https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v2-coreml).
+Unspliced downloads that conversion unmodified.
+
+The model is provided "as is", without warranties of any kind.

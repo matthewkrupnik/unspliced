@@ -56,12 +56,12 @@ final class OpenCastUITestTranscriptionModelInstaller: TranscriptionModelInstall
                 totalByteCount: 49_616_040,
                 treeSHA256: "b0e6292a712a36da8cde88e49a8b79eb9ab3ca9f676b519c42c676ac0ceed422"
             )
-        case .largeV3:
+        case .parakeetV2:
             OpenCastWhisperModelInstalledSummary(
                 modelIdentifier: model.rawValue,
                 version: model.defaultRemoteVersion,
-                totalByteCount: 629_482_970,
-                treeSHA256: "20a910bd8ea9f94a3e4438780f6e2f0aa3bbcd3fc1f8e99fccb2d64b68935603"
+                totalByteCount: 464_432_009,
+                treeSHA256: "a477e0342ff537ace9c7bdfc9ea33777afb5d1dea440507c9b14b37c5e62c0fd"
             )
         }
     }

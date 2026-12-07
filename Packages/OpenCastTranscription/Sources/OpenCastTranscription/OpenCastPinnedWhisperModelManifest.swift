@@ -1,171 +1,184 @@
 import Foundation
 
-/// The Whisper model files, pinned to exact Hugging Face commits and
-/// verified file by file against the hashes compiled in here. Model weights
-/// come from argmaxinc/whisperkit-coreml and the tokenizer from
-/// openai/whisper-large-v3; a moved branch or a swapped file fails the
-/// install instead of changing the model.
+/// The Parakeet model files, pinned to an exact Hugging Face commit and
+/// verified file by file against the hashes compiled in here. The CoreML
+/// conversion comes from FluidInference/parakeet-tdt-0.6b-v2-coreml (the int8
+/// encoder FluidAudio loads for v2); a moved branch or a swapped file fails
+/// the install instead of changing the model. The vocabulary is stored twice:
+/// in `model/`, where FluidAudio loads it, and in `tokenizer/`, which every
+/// installed model must have.
 enum OpenCastPinnedWhisperModelManifest {
     static let baseURL = URL(string: "https://huggingface.co")!
-    static let whisperKitRevision = "0f63a7800b00dd0226abd051b906c246e1907482"
-    static let tokenizerRevision = "06f233fe06e710322aca913c1bc4249a0d71fce1"
+    static let parakeetRevision = "ee09c569f73759e6d44c9bd16766f477b2b36d39"
 
-    private static let whisperKitPrefix =
-        "/argmaxinc/whisperkit-coreml/resolve/\(whisperKitRevision)/openai_whisper-large-v3-v20240930_626MB"
-    private static let tokenizerPrefix = "/openai/whisper-large-v3/resolve/\(tokenizerRevision)"
+    private static let prefix = "/FluidInference/parakeet-tdt-0.6b-v2-coreml/resolve/\(parakeetRevision)"
 
     static let current = RemoteWhisperModelManifest(
         schemaVersion: 1,
-        generatedAt: "2026-07-12T00:00:00Z",
-        models: [largeV3]
+        generatedAt: "2026-12-07T00:00:00Z",
+        models: [parakeetV2]
     )
 
-    static let largeV3 = RemoteWhisperModel(
-        modelID: "openai_whisper-large-v3-v20240930_626MB",
-        version: "20240930_626MB-v1",
+    static let parakeetV2 = RemoteWhisperModel(
+        modelID: "parakeet-tdt-0.6b-v2",
+        version: "ee09c56-v1",
         modelFolder: "model",
         tokenizerFolder: "tokenizer",
-        totalByteCount: 629482970,
-        treeSHA256: "20a910bd8ea9f94a3e4438780f6e2f0aa3bbcd3fc1f8e99fccb2d64b68935603",
+        totalByteCount: 464432009,
+        treeSHA256: "a477e0342ff537ace9c7bdfc9ea33777afb5d1dea440507c9b14b37c5e62c0fd",
         files: [
             file(
-                "model/AudioEncoder.mlmodelc/analytics/coremldata.bin",
-                "\(whisperKitPrefix)/AudioEncoder.mlmodelc/analytics/coremldata.bin",
+                "model/Decoder.mlmodelc/analytics/coremldata.bin",
+                "\(prefix)/Decoder.mlmodelc/analytics/coremldata.bin",
                 byteCount: 243,
-                sha256: "56793886ab1adb9ca8a4e335efbe8af6640f40d958ab2d29c3ad2d7d6f712e95",
+                sha256: "46de1a6fe2e49d19a2125bc91acf020df7f2aea84ba821532aade8427a440b05",
                 contentType: "application/octet-stream"
             ),
             file(
-                "model/AudioEncoder.mlmodelc/coremldata.bin",
-                "\(whisperKitPrefix)/AudioEncoder.mlmodelc/coremldata.bin",
-                byteCount: 348,
-                sha256: "ffa9eb76e8e9d9be75a4d527e5249e61d67fd43081c5aa110fd24efa6c8c5ea3",
+                "model/Decoder.mlmodelc/coremldata.bin",
+                "\(prefix)/Decoder.mlmodelc/coremldata.bin",
+                byteCount: 554,
+                sha256: "d200ca07694a347f6d02a3886a062ae839831e094e443222f2e48a14945966a8",
                 contentType: "application/octet-stream"
             ),
             file(
-                "model/AudioEncoder.mlmodelc/metadata.json",
-                "\(whisperKitPrefix)/AudioEncoder.mlmodelc/metadata.json",
-                byteCount: 1922,
-                sha256: "a87a3375afe79e88e27af30247e234e706b98679dedfd1b021a74f7ee108c669",
+                "model/Decoder.mlmodelc/metadata.json",
+                "\(prefix)/Decoder.mlmodelc/metadata.json",
+                byteCount: 3427,
+                sha256: "90a279b822496316458febc0ce761ab05954fadd9d66aa97bea077a35fc8f2b2",
                 contentType: "application/json; charset=utf-8"
             ),
             file(
-                "model/AudioEncoder.mlmodelc/model.mil",
-                "\(whisperKitPrefix)/AudioEncoder.mlmodelc/model.mil",
-                byteCount: 934263,
-                sha256: "3cec2580fb07b12a88087f0e1586c6ba2982980eb36499561e1ffca2b0950442",
+                "model/Decoder.mlmodelc/model.mil",
+                "\(prefix)/Decoder.mlmodelc/model.mil",
+                byteCount: 13106,
+                sha256: "7b95a5a6b672c652000348a67b6d4d92bb8e176b978c6666fe73c28a4d7ec579",
                 contentType: "application/octet-stream"
             ),
             file(
-                "model/AudioEncoder.mlmodelc/weights/weight.bin",
-                "\(whisperKitPrefix)/AudioEncoder.mlmodelc/weights/weight.bin",
-                byteCount: 421968768,
-                sha256: "e4740fa28ed65907af754af893dfce98473fafb84dd8d718ad346985fe7678c1",
+                "model/Decoder.mlmodelc/weights/weight.bin",
+                "\(prefix)/Decoder.mlmodelc/weights/weight.bin",
+                byteCount: 14429952,
+                sha256: "27d26890221d82322c1092fd99d7b40578e435d5cf4b83c887c42603caf97aba",
                 contentType: "application/octet-stream"
             ),
             file(
-                "model/MelSpectrogram.mlmodelc/analytics/coremldata.bin",
-                "\(whisperKitPrefix)/MelSpectrogram.mlmodelc/analytics/coremldata.bin",
+                "model/Encoder.mlmodelc/analytics/coremldata.bin",
+                "\(prefix)/Encoder.mlmodelc/analytics/coremldata.bin",
                 byteCount: 243,
-                sha256: "c5be419f8622083ac7046306400643539f0e7577c843448c36defc090d41e7ce",
+                sha256: "42e638870d73f26b332918a3496ce36793fbb413a81cbd3d16ba01328637a105",
                 contentType: "application/octet-stream"
             ),
             file(
-                "model/MelSpectrogram.mlmodelc/coremldata.bin",
-                "\(whisperKitPrefix)/MelSpectrogram.mlmodelc/coremldata.bin",
-                byteCount: 329,
-                sha256: "2bfc12cffc2e45e039c7a18f384f09adffb72c182fcd93f9413d405d1a6c1130",
+                "model/Encoder.mlmodelc/coremldata.bin",
+                "\(prefix)/Encoder.mlmodelc/coremldata.bin",
+                byteCount: 485,
+                sha256: "4def7aa848599ad0e17a8b9a982edcdbf33cf92e1f4b798de32e2ca0bc74b030",
                 contentType: "application/octet-stream"
             ),
             file(
-                "model/MelSpectrogram.mlmodelc/metadata.json",
-                "\(whisperKitPrefix)/MelSpectrogram.mlmodelc/metadata.json",
-                byteCount: 1850,
-                sha256: "2bc552e09a6f124d9e6c178dd1a6979e010206acb26308b2224887c9dcbeb35f",
+                "model/Encoder.mlmodelc/metadata.json",
+                "\(prefix)/Encoder.mlmodelc/metadata.json",
+                byteCount: 2926,
+                sha256: "58222fbc48c13c49d9715567803cd50cb9c23e4360462e0f8ffcea59a2c73c63",
                 contentType: "application/json; charset=utf-8"
             ),
             file(
-                "model/MelSpectrogram.mlmodelc/model.mil",
-                "\(whisperKitPrefix)/MelSpectrogram.mlmodelc/model.mil",
-                byteCount: 10143,
-                sha256: "c270b95b5f81d7f7d0b8a3e8f991d4e5812a37cad29349868a35b91f3a6a4463",
+                "model/Encoder.mlmodelc/model.mil",
+                "\(prefix)/Encoder.mlmodelc/model.mil",
+                byteCount: 959769,
+                sha256: "ed7b19156ca29fa7dfd6891deb9fda4b0e8893f68597c985d135736546a43808",
                 contentType: "application/octet-stream"
             ),
             file(
-                "model/MelSpectrogram.mlmodelc/weights/weight.bin",
-                "\(whisperKitPrefix)/MelSpectrogram.mlmodelc/weights/weight.bin",
-                byteCount: 373376,
-                sha256: "009d9fb8f6b589accfa08cebf1c712ef07c3405229ce3cfb3a57ee033c9d8a49",
+                "model/Encoder.mlmodelc/weights/weight.bin",
+                "\(prefix)/Encoder.mlmodelc/weights/weight.bin",
+                byteCount: 445187200,
+                sha256: "4adc7ad44f9d05e1bffeb2b06d3bb02861a5c7602dff63a6b494aed3bf8a6c3e",
                 contentType: "application/octet-stream"
             ),
             file(
-                "model/TextDecoder.mlmodelc/analytics/coremldata.bin",
-                "\(whisperKitPrefix)/TextDecoder.mlmodelc/analytics/coremldata.bin",
+                "model/JointDecision.mlmodelc/analytics/coremldata.bin",
+                "\(prefix)/JointDecision.mlmodelc/analytics/coremldata.bin",
                 byteCount: 243,
-                sha256: "3913b8c9716b284a917cf3744f4d415f2a05e2b910594a14c6cc10092284d3f8",
+                sha256: "f1183ba213bb94a918c8d2cad19ab045320618f97f6ca662245b3936d7b090f7",
                 contentType: "application/octet-stream"
             ),
             file(
-                "model/TextDecoder.mlmodelc/coremldata.bin",
-                "\(whisperKitPrefix)/TextDecoder.mlmodelc/coremldata.bin",
-                byteCount: 633,
-                sha256: "3faabaf66930e66956d8291d0ff485fb382496e30a91a7185548b9b898ce90a9",
+                "model/JointDecision.mlmodelc/coremldata.bin",
+                "\(prefix)/JointDecision.mlmodelc/coremldata.bin",
+                byteCount: 534,
+                sha256: "e2c6752f1c8cf2d3f6f26ec93195c9bfa759ad59edf9f806696a138154f96f11",
                 contentType: "application/octet-stream"
             ),
             file(
-                "model/TextDecoder.mlmodelc/metadata.json",
-                "\(whisperKitPrefix)/TextDecoder.mlmodelc/metadata.json",
-                byteCount: 4924,
-                sha256: "994f6030d7b1a8be999940444c3cf5d6a57d40ddd4423cf1d1fc93520aa1b052",
+                "model/JointDecision.mlmodelc/metadata.json",
+                "\(prefix)/JointDecision.mlmodelc/metadata.json",
+                byteCount: 2936,
+                sha256: "ba8d309417b9acd4a175fdb15687de6a941db2f5b06666a60e7cf3cc8e2d3c3c",
                 contentType: "application/json; charset=utf-8"
             ),
             file(
-                "model/TextDecoder.mlmodelc/model.mil",
-                "\(whisperKitPrefix)/TextDecoder.mlmodelc/model.mil",
-                byteCount: 217177,
-                sha256: "dbe833be9e64348c95b7fa598d0ae4309a91aedce4e82fa500a714b0e4b5d754",
+                "model/JointDecision.mlmodelc/model.mil",
+                "\(prefix)/JointDecision.mlmodelc/model.mil",
+                byteCount: 9722,
+                sha256: "93bf82042235127cb81ab537dcae47a1c2e7e242ce4ffdaf772981b45eedc4f0",
                 contentType: "application/octet-stream"
             ),
             file(
-                "model/TextDecoder.mlmodelc/weights/weight.bin",
-                "\(whisperKitPrefix)/TextDecoder.mlmodelc/weights/weight.bin",
-                byteCount: 203199860,
-                sha256: "d69700903d518ada33170ab77faaaf464496fb9ff65752c6d5a6109aa2fb02db",
+                "model/JointDecision.mlmodelc/weights/weight.bin",
+                "\(prefix)/JointDecision.mlmodelc/weights/weight.bin",
+                byteCount: 3453388,
+                sha256: "ca22a65903a05e64137677da608077578a8606090a598abf4875fa6199aaa19d",
                 contentType: "application/octet-stream"
             ),
             file(
-                "model/config.json",
-                "\(whisperKitPrefix)/config.json",
-                byteCount: 1149,
-                sha256: "f01d83dd891791d6f12421c05d3ed8ebbe70866f10d6c9a7a7e80b558ce5a0f1",
+                "model/Preprocessor.mlmodelc/analytics/coremldata.bin",
+                "\(prefix)/Preprocessor.mlmodelc/analytics/coremldata.bin",
+                byteCount: 243,
+                sha256: "03ab3c1327a054c54c07a40325db967ec574f2c91dcc8192bfa44aa561bcf2d8",
+                contentType: "application/octet-stream"
+            ),
+            file(
+                "model/Preprocessor.mlmodelc/coremldata.bin",
+                "\(prefix)/Preprocessor.mlmodelc/coremldata.bin",
+                byteCount: 494,
+                sha256: "d88ea1fc349459c9e100d6a96688c5b29a1f0d865f544be103001724b986b6d6",
+                contentType: "application/octet-stream"
+            ),
+            file(
+                "model/Preprocessor.mlmodelc/metadata.json",
+                "\(prefix)/Preprocessor.mlmodelc/metadata.json",
+                byteCount: 2974,
+                sha256: "fb16c581ff5e1b962e7cb2181ed892cd32f9f84c12b6e80ff3e089f28e35bcbb",
                 contentType: "application/json; charset=utf-8"
             ),
             file(
-                "model/generation_config.json",
-                "\(whisperKitPrefix)/generation_config.json",
-                byteCount: 2767,
-                sha256: "7fbb053a023be11fbeccd8421811610308143daa93d9617c52aab4a0fa1491c6",
+                "model/Preprocessor.mlmodelc/model.mil",
+                "\(prefix)/Preprocessor.mlmodelc/model.mil",
+                byteCount: 27166,
+                sha256: "3e06d16fd061294c8a75be68c43a3b1ed1f593d4a9c35249e9cdbccadc59721e",
+                contentType: "application/octet-stream"
+            ),
+            file(
+                "model/Preprocessor.mlmodelc/weights/weight.bin",
+                "\(prefix)/Preprocessor.mlmodelc/weights/weight.bin",
+                byteCount: 298880,
+                sha256: "a5f7df6c7f47147ae9486fe18cc7792f9a44d093ec3c6a11e91ef2dc363c48dc",
+                contentType: "application/octet-stream"
+            ),
+            file(
+                "model/parakeet_vocab.json",
+                "\(prefix)/parakeet_vocab.json",
+                byteCount: 18762,
+                sha256: "57019fe3c745772ca83a1b048a4bb951cd51329504ea33d4d83316b96e279a97",
                 contentType: "application/json; charset=utf-8"
             ),
             file(
-                "tokenizer/config.json",
-                "\(tokenizerPrefix)/config.json",
-                byteCount: 1272,
-                sha256: "ad0e8d1e46f4d01f7861a21509e5d0f977d6cc1f367a370603c92541d819807b",
-                contentType: "application/json; charset=utf-8"
-            ),
-            file(
-                "tokenizer/tokenizer.json",
-                "\(tokenizerPrefix)/tokenizer.json",
-                byteCount: 2480617,
-                sha256: "6d8cbd7cd0d8d5815e478dac67b85a26bbe77c1f5e0c6d76d1ce2abc0e5f21ca",
-                contentType: "application/json; charset=utf-8"
-            ),
-            file(
-                "tokenizer/tokenizer_config.json",
-                "\(tokenizerPrefix)/tokenizer_config.json",
-                byteCount: 282843,
-                sha256: "844b642c73a91359722f47b35705f7174686df33d252695d8572cf9ac03a6389",
+                "tokenizer/parakeet_vocab.json",
+                "\(prefix)/parakeet_vocab.json",
+                byteCount: 18762,
+                sha256: "57019fe3c745772ca83a1b048a4bb951cd51329504ea33d4d83316b96e279a97",
                 contentType: "application/json; charset=utf-8"
             )
         ]

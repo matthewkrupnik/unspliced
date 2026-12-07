@@ -3253,8 +3253,8 @@ private final class AdFreePassTranscriptionModelInstaller: TranscriptionModelIns
     init(isInstalled: Bool, byteCount: Int64 = 78_900_000) {
         self.isInstalled = isInstalled
         accurateSummary = OpenCastWhisperModelInstalledSummary(
-            modelIdentifier: OpenCastWhisperModel.largeV3.rawValue,
-            version: OpenCastWhisperModel.largeV3.defaultRemoteVersion,
+            modelIdentifier: OpenCastWhisperModel.parakeetV2.rawValue,
+            version: OpenCastWhisperModel.parakeetV2.defaultRemoteVersion,
             totalByteCount: byteCount,
             treeSHA256: String(repeating: "d", count: 64)
         )
@@ -3265,8 +3265,8 @@ private final class AdFreePassTranscriptionModelInstaller: TranscriptionModelIns
             return summary
         }
         guard isInstalled,
-              model == .largeV3,
-              version == OpenCastWhisperModel.largeV3.defaultRemoteVersion else {
+              model == .parakeetV2,
+              version == OpenCastWhisperModel.parakeetV2.defaultRemoteVersion else {
             throw OpenCastTranscriptionError.modelNotInstalled(
                 modelIdentifier: model.rawValue,
                 version: version

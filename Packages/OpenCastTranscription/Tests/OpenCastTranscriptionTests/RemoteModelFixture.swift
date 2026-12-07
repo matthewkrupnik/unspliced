@@ -15,8 +15,8 @@ struct RemoteModelFixture {
         configuration = OpenCastRemoteModelGatewayConfiguration(
             baseURL: URL(string: "https://models.example.test")!
         )
-        let modelID = OpenCastWhisperModel.largeV3.rawValue
-        let version = OpenCastWhisperModel.largeV3.defaultRemoteVersion
+        let modelID = OpenCastWhisperModel.parakeetV2.rawValue
+        let version = OpenCastWhisperModel.parakeetV2.defaultRemoteVersion
         let files = [
             RemoteWhisperModelFile(
                 path: "model/config.json",

@@ -539,10 +539,10 @@ enum OpenCastUITestSeedData {
         createdAt: Date
     ) throws -> EpisodeTranscriptDocument {
         let modelSummary = OpenCastWhisperModelInstalledSummary(
-            modelIdentifier: OpenCastWhisperModel.largeV3.rawValue,
-            version: OpenCastWhisperModel.largeV3.defaultRemoteVersion,
-            totalByteCount: 629_482_970,
-            treeSHA256: "20a910bd8ea9f94a3e4438780f6e2f0aa3bbcd3fc1f8e99fccb2d64b68935603"
+            modelIdentifier: OpenCastWhisperModel.parakeetV2.rawValue,
+            version: OpenCastWhisperModel.parakeetV2.defaultRemoteVersion,
+            totalByteCount: 464_432_009,
+            treeSHA256: "a477e0342ff537ace9c7bdfc9ea33777afb5d1dea440507c9b14b37c5e62c0fd"
         )
         let fileStore = EpisodeTranscriptFileStore()
         let sourceData = try Data(contentsOf: URL(string: sourceAudioURL)!)

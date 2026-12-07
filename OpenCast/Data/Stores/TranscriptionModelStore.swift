@@ -3,18 +3,18 @@ import Observation
 import OpenCastTranscription
 import SwiftData
 
-/// The two Whisper models. Fast (tiny.en) ships inside the app and is the one
-/// every automatic Whisper run uses, so `state` is always about it and never
-/// needs a download. Accurate (large-v3) is an optional download, managed in
-/// Settings through `accurateState`, and runs only when the Whisper engine is
-/// explicitly set to the selected model.
+/// The two local models. Fast (Whisper tiny.en) ships inside the app, so
+/// `state` is always about it and never needs a download. Accurate (Parakeet
+/// TDT v2) is an optional download, managed in Settings through
+/// `accurateState`. Automatic runs use Accurate when it is the selected choice
+/// and installed, and Fast otherwise.
 @Observable
 final class TranscriptionModelStore {
     static let modelChoicePreferenceKey = "transcription.model.choice"
     /// The bundled model automatic Whisper runs use.
     static let fastModel = OpenCastWhisperModel.tinyEnglish
     /// The downloadable model.
-    static let accurateModel = OpenCastWhisperModel.largeV3
+    static let accurateModel = OpenCastWhisperModel.parakeetV2
 
     @ObservationIgnored private let stateChanges = StoreChangeNotifier()
 
@@ -55,7 +55,7 @@ final class TranscriptionModelStore {
         switch selectedChoice {
         case .fastTinyEnglish:
             Self.summary(of: state)
-        case .accurateLargeV3:
+        case .accurateParakeet:
             Self.summary(of: accurateState)
         }
     }
@@ -64,6 +64,19 @@ final class TranscriptionModelStore {
     /// published `state`, so callers can resolve before the store has loaded.
     func installedModelSummary() throws -> OpenCastWhisperModelInstalledSummary {
         try installer.installedSummary(model: Self.fastModel, version: Self.fastModel.defaultRemoteVersion)
+    }
+
+    /// The model automatic runs use: Accurate when it is selected and
+    /// installed, else Fast. Read from receipts, like `installedModelSummary`.
+    func automaticModelSummary() throws -> OpenCastWhisperModelInstalledSummary {
+        if selectedChoice == .accurateParakeet,
+           let summary = try? installer.installedSummary(
+               model: Self.accurateModel,
+               version: Self.accurateModel.defaultRemoteVersion
+           ) {
+            return summary
+        }
+        return try installedModelSummary()
     }
 
     /// Whether an Accurate operation is running.
@@ -98,6 +111,7 @@ final class TranscriptionModelStore {
     }
 
     func load(modelContext: ModelContext) {
+        try? installer.deleteRetiredModels()
         selectedChoice = storedChoice(modelContext: modelContext)
         state = fastStatus()
         accurateState = accurateLocalStatus()

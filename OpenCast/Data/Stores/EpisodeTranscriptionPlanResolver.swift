@@ -3,7 +3,8 @@ import OpenCastTranscription
 
 /// Product engine resolution: Apple Speech whenever the device
 /// and the podcast's locale support it — installing assets on demand — with
-/// the bundled Whisper Fast (tiny.en) model as the automatic fallback.
+/// a local model as the automatic fallback: Accurate (Parakeet) when it is
+/// selected and downloaded, else the bundled Fast (tiny.en).
 /// Explicit DEBUG overrides stay engine-strict; `.selectedWhisperModel` runs
 /// the model picked in Settings (Fast or the downloaded Accurate).
 struct EpisodeTranscriptionPlanResolver {
@@ -48,7 +49,7 @@ struct EpisodeTranscriptionPlanResolver {
         let languageCode = podcastLanguageCode ?? Self.fallbackLanguageCode
 
         if prefersRevocationDurableEngine {
-            guard let whisperSummary = try? transcriptionModels.installedModelSummary() else {
+            guard let whisperSummary = try? transcriptionModels.automaticModelSummary() else {
                 // Routes into the existing model-consent/install stage.
                 throw EpisodeTranscriptionError.missingSpeechModel
             }
@@ -83,7 +84,7 @@ struct EpisodeTranscriptionPlanResolver {
             )
         }
 
-        guard let whisperSummary = try? transcriptionModels.installedModelSummary() else {
+        guard let whisperSummary = try? transcriptionModels.automaticModelSummary() else {
             throw EpisodeTranscriptionError.missingSpeechModel
         }
 

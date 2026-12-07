@@ -10,7 +10,7 @@ public struct OpenCastWhisperModelInstaller: Sendable {
     public init(
         configuration: OpenCastRemoteModelGatewayConfiguration = OpenCastRemoteModelGatewayConfiguration(),
         installStore: OpenCastWhisperModelInstallStore = OpenCastWhisperModelInstallStore(),
-        limits: OpenCastWhisperModelInstallLimits = .largeV3
+        limits: OpenCastWhisperModelInstallLimits = .parakeetV2
     ) {
         self.init(
             configuration: configuration,
@@ -24,7 +24,7 @@ public struct OpenCastWhisperModelInstaller: Sendable {
     init(
         configuration: OpenCastRemoteModelGatewayConfiguration = OpenCastRemoteModelGatewayConfiguration(),
         installStore: OpenCastWhisperModelInstallStore = OpenCastWhisperModelInstallStore(),
-        limits: OpenCastWhisperModelInstallLimits = .largeV3,
+        limits: OpenCastWhisperModelInstallLimits = .parakeetV2,
         transport: any OpenCastRemoteModelTransport,
         manifest: RemoteWhisperModelManifest = OpenCastPinnedWhisperModelManifest.current
     ) {
@@ -43,7 +43,7 @@ public struct OpenCastWhisperModelInstaller: Sendable {
     }
 
     public func install(
-        model: OpenCastWhisperModel = .largeV3,
+        model: OpenCastWhisperModel = .parakeetV2,
         version: String? = nil,
         progress: OpenCastWhisperModelInstallProgressHandler? = nil
     ) async throws -> OpenCastWhisperModelLocation {
@@ -58,7 +58,7 @@ public struct OpenCastWhisperModelInstaller: Sendable {
 
     public func install(
         manifest: RemoteWhisperModelManifest,
-        model: OpenCastWhisperModel = .largeV3,
+        model: OpenCastWhisperModel = .parakeetV2,
         version: String? = nil,
         progress: OpenCastWhisperModelInstallProgressHandler? = nil
     ) async throws -> OpenCastWhisperModelLocation {
@@ -100,7 +100,7 @@ public struct OpenCastWhisperModelInstaller: Sendable {
     }
 
     public func installedLocation(
-        model: OpenCastWhisperModel = .largeV3,
+        model: OpenCastWhisperModel = .parakeetV2,
         version: String? = nil
     ) throws -> OpenCastWhisperModelLocation {
         let version = try resolvedVersion(for: model, version: version)
@@ -111,7 +111,7 @@ public struct OpenCastWhisperModelInstaller: Sendable {
     }
 
     public func deleteInstalledModel(
-        model: OpenCastWhisperModel = .largeV3,
+        model: OpenCastWhisperModel = .parakeetV2,
         version: String? = nil
     ) throws {
         let version = try resolvedVersion(for: model, version: version)

@@ -38,4 +38,8 @@ struct RemoteTranscriptionModelInstaller: TranscriptionModelInstalling {
     func deleteInstalledModel(model: OpenCastWhisperModel, version: String) throws {
         try installer.deleteInstalledModel(model: model, version: version)
     }
+
+    func deleteRetiredModels() throws {
+        try installStore.deleteRetiredModels()
+    }
 }

@@ -194,8 +194,8 @@ struct OpenCastTranscriptionServiceTests {
         #expect(secondLoadStart! > firstDecodeEnd!)
     }
 
-    @Test("Default service reports missing downloaded large v3")
-    func defaultServiceReportsMissingDownloadedLargeV3() async throws {
+    @Test("Default service reports missing tiny.en")
+    func defaultServiceReportsMissingTinyEnglish() async throws {
         let audioURL = try temporaryAudioPlaceholder()
         let installStore = OpenCastWhisperModelInstallStore(
             rootDirectory: FileManager.default.temporaryDirectory
@@ -210,12 +210,12 @@ struct OpenCastTranscriptionServiceTests {
 
         do {
             _ = try await service.transcribe(OpenCastTranscriptionRequest(audioFileURL: audioURL))
-            Issue.record("Expected missing downloaded large-v3 to throw")
+            Issue.record("Expected missing downloaded tiny.en to throw")
         } catch let error as OpenCastTranscriptionError {
             #expect(
                 error == .modelNotInstalled(
-                    modelIdentifier: OpenCastWhisperModel.largeV3.rawValue,
-                    version: OpenCastWhisperModel.largeV3.defaultRemoteVersion
+                    modelIdentifier: OpenCastWhisperModel.tinyEnglish.rawValue,
+                    version: OpenCastWhisperModel.tinyEnglish.defaultRemoteVersion
                 )
             )
         } catch {
@@ -227,14 +227,14 @@ struct OpenCastTranscriptionServiceTests {
     func explicitModelInjectionStillTranscribesThroughProvidedRuntime() async throws {
         let audioURL = try temporaryAudioPlaceholder()
         let service = OpenCastTranscriptionService(
-            modelLocator: RecordingModelLocator(modelIdentifier: OpenCastWhisperModel.largeV3.rawValue),
+            modelLocator: RecordingModelLocator(modelIdentifier: OpenCastWhisperModel.tinyEnglish.rawValue),
             runtimeLoader: RecordingRuntimeLoader(log: TranscriptionEventLog()),
             audioLoader: ImmediateAudioLoader(samples: oneSecondSamples())
         )
 
         let result = try await service.transcribe(OpenCastTranscriptionRequest(audioFileURL: audioURL))
 
-        #expect(result.modelIdentifier == OpenCastWhisperModel.largeV3.rawValue)
+        #expect(result.modelIdentifier == OpenCastWhisperModel.tinyEnglish.rawValue)
     }
 
     @Test("Segment mapping preserves already global seek timestamps")
@@ -293,11 +293,11 @@ struct OpenCastTranscriptionServiceTests {
     }
 
     @Test(
-        "Optional large-v3 transcription probe",
+        "Optional tiny.en transcription probe",
         .enabled(if: ProcessInfo.processInfo.environment["OPENCAST_TRANSCRIPTION_RUN_LARGE_V3"] == "1"
             && ProcessInfo.processInfo.environment["OPENCAST_TRANSCRIPTION_AUDIO"] != nil)
     )
-    func optionalLargeV3TranscriptionProbe() async throws {
+    func optionalTinyEnglishTranscriptionProbe() async throws {
         let audioPath = try #require(ProcessInfo.processInfo.environment["OPENCAST_TRANSCRIPTION_AUDIO"])
 
         let service = OpenCastTranscriptionService()
@@ -310,10 +310,10 @@ struct OpenCastTranscriptionServiceTests {
         )
         await service.unload()
 
-        #expect(result.modelIdentifier == OpenCastWhisperModel.largeV3.rawValue)
+        #expect(result.modelIdentifier == OpenCastWhisperModel.tinyEnglish.rawValue)
         #expect(!result.text.isEmpty)
         #expect(result.timings.audioDuration <= 30.1)
-        print("OpenCast large-v3 transcription probe timings: \(result.timings)")
+        print("OpenCast tiny.en transcription probe timings: \(result.timings)")
     }
 
     @Test("Phase timings are exported from the runtime result")

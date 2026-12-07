@@ -172,6 +172,16 @@ public struct OpenCastWhisperModelInstallStore: Sendable, Equatable {
         }
     }
 
+    /// Deletes every version of the models in `OpenCastWhisperModel.retiredModelIdentifiers`.
+    public func deleteRetiredModels() throws {
+        for modelIdentifier in OpenCastWhisperModel.retiredModelIdentifiers {
+            let directory = rootDirectory.appending(path: modelIdentifier)
+            if FileManager.default.fileExists(atPath: directory.path) {
+                try FileManager.default.removeItem(at: directory)
+            }
+        }
+    }
+
     private func validReceipt(
         in installDirectory: URL,
         modelIdentifier: String,

@@ -6,7 +6,7 @@ public struct DownloadedWhisperModelLocator: OpenCastWhisperModelLocating {
     public var installStore: OpenCastWhisperModelInstallStore
 
     public init(
-        model: OpenCastWhisperModel = .largeV3,
+        model: OpenCastWhisperModel = .tinyEnglish,
         version: String? = nil,
         installStore: OpenCastWhisperModelInstallStore = OpenCastWhisperModelInstallStore()
     ) {

@@ -179,11 +179,11 @@ struct OpenCastLongFormTranscriptionTests {
     }
 
     @Test(
-        "Optional large-v3 long-form interruption and resume probe",
+        "Optional tiny.en long-form interruption and resume probe",
         .enabled(if: ProcessInfo.processInfo.environment["OPENCAST_TRANSCRIPTION_RUN_LARGE_V3_LONGFORM"] == "1"
             && ProcessInfo.processInfo.environment["OPENCAST_TRANSCRIPTION_AUDIO"] != nil)
     )
-    func optionalLargeV3LongFormInterruptionAndResumeProbe() async throws {
+    func optionalTinyEnglishLongFormInterruptionAndResumeProbe() async throws {
         let audioPath = try #require(ProcessInfo.processInfo.environment["OPENCAST_TRANSCRIPTION_AUDIO"])
 
         let audioURL = URL(fileURLWithPath: audioPath)
@@ -195,8 +195,8 @@ struct OpenCastLongFormTranscriptionTests {
             sourceAudioURL: audioURL.absoluteString,
             sourceFileByteCount: sourceFileByteCount,
             sourceFileSHA256: sourceFileSHA256,
-            modelIdentifier: OpenCastWhisperModel.largeV3.rawValue,
-            modelVersion: OpenCastWhisperModel.largeV3.defaultRemoteVersion,
+            modelIdentifier: OpenCastWhisperModel.tinyEnglish.rawValue,
+            modelVersion: OpenCastWhisperModel.tinyEnglish.defaultRemoteVersion,
             modelTreeSHA256: "receipt-backed"
         )
 
@@ -218,8 +218,8 @@ struct OpenCastLongFormTranscriptionTests {
             sourceAudioURL: audioURL.absoluteString,
             sourceFileByteCount: sourceFileByteCount,
             sourceFileSHA256: sourceFileSHA256,
-            modelIdentifier: OpenCastWhisperModel.largeV3.rawValue,
-            modelVersion: OpenCastWhisperModel.largeV3.defaultRemoteVersion,
+            modelIdentifier: OpenCastWhisperModel.tinyEnglish.rawValue,
+            modelVersion: OpenCastWhisperModel.tinyEnglish.defaultRemoteVersion,
             modelTreeSHA256: "receipt-backed"
         )
 
@@ -241,7 +241,7 @@ struct OpenCastLongFormTranscriptionTests {
         let result = try #require(finalResult)
         let resumeElapsed = resumeStart.duration(to: ContinuousClock().now).timeInterval
         let report = """
-        OpenCast large-v3 long-form probe
+        OpenCast tiny.en long-form probe
         audio_path=\(audioPath)
         audio_bytes=\(sourceFileByteCount)
         audio_duration_seconds=\(result.timings.audioDuration)
@@ -257,7 +257,7 @@ struct OpenCastLongFormTranscriptionTests {
         print(report)
 
         #expect(!result.text.isEmpty)
-        #expect(result.modelIdentifier == OpenCastWhisperModel.largeV3.rawValue)
+        #expect(result.modelIdentifier == OpenCastWhisperModel.tinyEnglish.rawValue)
         #expect(result.timings.audioDuration > checkpoint.completedDuration)
     }
 

@@ -172,11 +172,11 @@
         },
         {
           "type": "heading",
-          "text": "Whisper"
+          "text": "Transcript models"
         },
         {
           "type": "paragraph",
-          "text": "Unspliced ships with Whisper **Fast**, a small English model built into the app, so transcripts work without a download. Whisper **Accurate** (large-v3, about 630 MB) is an optional download from Hugging Face at a pinned version, checked file by file before it is installed; it is stored on this device and can be deleted from Settings › Transcription. Transcripts made without Apple transcription use Fast."
+          "text": "Unspliced ships with **Fast**, a small English Whisper model built into the app, so transcripts work without a download. **Accurate** (NVIDIA Parakeet, English, about 465 MB) is an optional download from Hugging Face at a pinned version, checked file by file before it is installed; it makes far fewer mistakes than Fast and runs faster. It is stored on this device and can be deleted from Settings › Transcription. Transcripts made without Apple transcription use the model picked in Settings, and Fast while Accurate is not downloaded."
         },
         {
           "type": "heading",

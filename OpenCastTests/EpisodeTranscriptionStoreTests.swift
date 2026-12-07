@@ -840,8 +840,8 @@ struct EpisodeTranscriptionStoreTests {
         #expect(idleTimerChanges == [true, false])
 
         let tinySummary = OpenCastWhisperModelInstalledSummary(
-            modelIdentifier: OpenCastWhisperModel.largeV3.rawValue,
-            version: OpenCastWhisperModel.largeV3.defaultRemoteVersion,
+            modelIdentifier: OpenCastWhisperModel.parakeetV2.rawValue,
+            version: OpenCastWhisperModel.parakeetV2.defaultRemoteVersion,
             totalByteCount: 10,
             treeSHA256: String(repeating: "c", count: 64)
         )
@@ -1522,7 +1522,7 @@ struct EpisodeTranscriptionStoreTests {
     private func manualResult(segmentRange: Range<Int>) -> OpenCastTranscriptionResult {
         let segments = segmentRange.map(tenSecondSegment)
         return OpenCastTranscriptionResult(
-            modelIdentifier: OpenCastWhisperModel.largeV3.rawValue,
+            modelIdentifier: OpenCastWhisperModel.parakeetV2.rawValue,
             languageCode: "en",
             text: segments.map(\.text).joined(separator: " "),
             segments: segments,
@@ -3147,8 +3147,8 @@ struct EpisodeTranscriptionStoreTests {
 
     private func tinyModelIdentity() -> EpisodeTranscriptionModelIdentity {
         EpisodeTranscriptionModelIdentity(summary: OpenCastWhisperModelInstalledSummary(
-            modelIdentifier: OpenCastWhisperModel.largeV3.rawValue,
-            version: OpenCastWhisperModel.largeV3.defaultRemoteVersion,
+            modelIdentifier: OpenCastWhisperModel.parakeetV2.rawValue,
+            version: OpenCastWhisperModel.parakeetV2.defaultRemoteVersion,
             totalByteCount: 10,
             treeSHA256: String(repeating: "c", count: 64)
         ))
@@ -3262,8 +3262,8 @@ struct EpisodeTranscriptionStoreTests {
 
     private func modelSummary() -> OpenCastWhisperModelInstalledSummary {
         OpenCastWhisperModelInstalledSummary(
-            modelIdentifier: OpenCastWhisperModel.largeV3.rawValue,
-            version: OpenCastWhisperModel.largeV3.defaultRemoteVersion,
+            modelIdentifier: OpenCastWhisperModel.parakeetV2.rawValue,
+            version: OpenCastWhisperModel.parakeetV2.defaultRemoteVersion,
             totalByteCount: 10,
             treeSHA256: String(repeating: "b", count: 64)
         )

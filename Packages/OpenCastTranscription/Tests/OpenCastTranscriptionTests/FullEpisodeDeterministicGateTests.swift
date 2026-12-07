@@ -27,7 +27,7 @@ struct FullEpisodeDeterministicGateTests {
         // OPENCAST_GATE_MODEL_VERSION selects a
         // sideloaded candidate tree; unset runs the shipped default.
         let location = try DownloadedWhisperModelLocator(
-            model: .largeV3,
+            model: .tinyEnglish,
             version: environment["OPENCAST_GATE_MODEL_VERSION"]
         ).modelLocation()
         let config = WhisperKitConfig(

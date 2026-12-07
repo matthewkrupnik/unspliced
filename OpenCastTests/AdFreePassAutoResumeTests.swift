@@ -224,8 +224,8 @@ private struct AutoResumeFixture {
 
 private final class AutoResumeTranscriptionModelInstaller: TranscriptionModelInstalling, @unchecked Sendable {
     let summary = OpenCastWhisperModelInstalledSummary(
-        modelIdentifier: OpenCastWhisperModel.largeV3.rawValue,
-        version: OpenCastWhisperModel.largeV3.defaultRemoteVersion,
+        modelIdentifier: OpenCastWhisperModel.parakeetV2.rawValue,
+        version: OpenCastWhisperModel.parakeetV2.defaultRemoteVersion,
         totalByteCount: 10,
         treeSHA256: String(repeating: "d", count: 64)
     )

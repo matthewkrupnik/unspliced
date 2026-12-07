@@ -29,14 +29,14 @@ struct SettingsWhisperModelSection: View {
             switch selectedChoice {
             case .fastTinyEnglish:
                 fastStatusRow
-            case .accurateLargeV3:
+            case .accurateParakeet:
                 statusRow
                 accurateActions
             }
         } header: {
-            Text("Whisper Model")
+            Text("Transcript Model")
         } footer: {
-            Text("Transcripts made without Apple Transcription use Fast. Accurate is downloaded from Hugging Face and checked against pinned hashes.")
+            Text("Transcripts made without Apple Transcription use the model picked here; Accurate uses Fast until it is downloaded. Accurate is NVIDIA Parakeet, downloaded from Hugging Face and checked against pinned hashes.")
         }
         .onChange(of: selectedChoice) { _, newChoice in
             guard newChoice != appModel.transcriptionModels.selectedChoice else {
@@ -269,7 +269,7 @@ struct SettingsWhisperModelSection: View {
     }
 
     private var installConfirmationMessage: String {
-        "The large-v3 model is about 630 MB and stays on this device."
+        "The Parakeet model is about 465 MB and stays on this device."
     }
 
     private func byteCount(_ bytes: Int64) -> String {

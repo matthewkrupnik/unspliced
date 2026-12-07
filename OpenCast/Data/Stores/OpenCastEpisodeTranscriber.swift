@@ -86,6 +86,22 @@ struct OpenCastEpisodeTranscriber: EpisodeTranscribing {
     ) async throws -> PreparedTranscriptionStream {
         switch request.engine {
         case .whisper:
+            if injectedService == nil,
+               let model = OpenCastWhisperModel(rawValue: request.modelIdentifier),
+               model.isParakeet {
+                // Not retained between drain items: loading takes seconds.
+                let service = ParakeetTranscriptionService(
+                    modelLocator: DownloadedWhisperModelLocator(model: model, version: request.modelVersion)
+                )
+                let serviceToken = currentServiceTracker.setCurrentUnload {
+                    await service.unload()
+                }
+                AdFreePassBackgroundRunLog.record("compute selected profile=parakeet")
+                return PreparedTranscriptionStream(
+                    stream: service.transcribe(longFormRequest(from: request)),
+                    serviceToken: serviceToken
+                )
+            }
             let (service, retentionKey) = try makeWhisperService(for: request)
             let serviceToken = track(service)
             let stream = await service.transcribe(longFormRequest(from: request))

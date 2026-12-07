@@ -16,9 +16,9 @@ struct OpenCastTranscriptionExport {
             modelIdentifier: options.model.rawValue,
             version: options.model.defaultRemoteVersion
         )
-        let service = OpenCastTranscriptionService(
-            modelLocator: DownloadedWhisperModelLocator(model: options.model, installStore: modelStore)
-        )
+        let locator = DownloadedWhisperModelLocator(model: options.model, installStore: modelStore)
+        let whisperService = options.model.isParakeet ? nil : OpenCastTranscriptionService(modelLocator: locator)
+        let parakeetService = options.model.isParakeet ? ParakeetTranscriptionService(modelLocator: locator) : nil
         let request = OpenCastLongFormTranscriptionRequest(
             audioFileURL: audioURL,
             sourceAudioURL: audioURL.absoluteString,
@@ -32,7 +32,12 @@ struct OpenCastTranscriptionExport {
         var checkpoints: [ExportCheckpoint] = []
         var finishedResult: OpenCastTranscriptionResult?
         let startedAt = Date.now
-        for try await event in await service.transcribe(request) {
+        let events = if let whisperService {
+            await whisperService.transcribe(request)
+        } else {
+            parakeetService!.transcribe(request)
+        }
+        for try await event in events {
             switch event {
             case .progress(let progress):
                 print("progress completed=\(progress.completedDuration) checkpoints=\(progress.checkpointCount)")
@@ -48,7 +53,8 @@ struct OpenCastTranscriptionExport {
                 finishedResult = result
             }
         }
-        await service.unload()
+        await whisperService?.unload()
+        await parakeetService?.unload()
 
         guard let result = finishedResult else {
             throw ExportError.missingResult
@@ -138,7 +144,7 @@ struct ExportOptions {
 
     private static func model(from value: String?) throws -> OpenCastWhisperModel {
         guard let value else {
-            return .largeV3
+            return .parakeetV2
         }
 
         guard let model = OpenCastWhisperModel(commandLineValue: value) else {
@@ -155,7 +161,7 @@ enum ExportError: Error, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidArguments:
-            "Usage: OpenCastTranscriptionExport --audio PATH --output PATH --episode-id ID --podcast-id ID [--model tiny|large-v3] [--model-root PATH] [--episode-title TITLE] [--podcast-title TITLE]"
+            "Usage: OpenCastTranscriptionExport --audio PATH --output PATH --episode-id ID --podcast-id ID [--model tiny|parakeet] [--model-root PATH] [--episode-title TITLE] [--podcast-title TITLE]"
         case .missingResult:
             "Transcription finished without a final result."
         }

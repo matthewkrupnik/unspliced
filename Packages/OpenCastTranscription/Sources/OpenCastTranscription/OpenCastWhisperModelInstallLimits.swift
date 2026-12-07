@@ -9,7 +9,7 @@ public struct OpenCastWhisperModelInstallLimits: Sendable, Equatable {
         self.maximumTotalByteCount = maximumTotalByteCount
     }
 
-    public static let largeV3 = OpenCastWhisperModelInstallLimits(
+    public static let parakeetV2 = OpenCastWhisperModelInstallLimits(
         maximumFileByteCount: 512 * 1_024 * 1_024,
         maximumTotalByteCount: 800 * 1_024 * 1_024
     )

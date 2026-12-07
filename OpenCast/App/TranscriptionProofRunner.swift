@@ -27,7 +27,7 @@ nonisolated struct TranscriptionProofRunner: Sendable {
     static let appleSpeechAllowsAssetInstallationArgument = "--opencast-apple-speech-allow-asset-installation"
 
     private static let defaultFeedURL = URL(string: "https://feeds.feedburner.com/LibrivoxCommunityPodcast")!
-    private static let largeV3ReportFileName = "debuggers-almanac-large-v3-proof.json"
+    private static let parakeetReportFileName = "debuggers-almanac-parakeet-proof.json"
     private static let appleSpeechReportFileName = "debuggers-almanac-apple-speech-proof.json"
     private static let transcriptPreviewLimit = 700
 
@@ -73,7 +73,7 @@ nonisolated struct TranscriptionProofRunner: Sendable {
             preferredEpisodeTitle: Self.argumentValue(from: processInfo.arguments, flag: Self.episodeTitleArgument)
                 ?? environment[Self.episodeTitleEnvironmentKey],
             engine: TranscriptionProofEngine.selected(arguments: arguments, environment: environment),
-            model: Self.model(from: modelValue) ?? .largeV3,
+            model: Self.model(from: modelValue) ?? .parakeetV2,
             computeProfile: Self.computeProfile(from: computeValue) ?? .backgroundSafe,
             installsWhisperModelIfNeeded: Self.boolValue(
                 from: Self.argumentValue(from: processInfo.arguments, flag: Self.installModelArgument)
@@ -356,6 +356,14 @@ nonisolated struct TranscriptionProofRunner: Sendable {
         unloadService: @Sendable () async -> Void
     ) {
         switch engine {
+        case .whisper where model.isParakeet:
+            let service = ParakeetTranscriptionService(modelLocator: DownloadedWhisperModelLocator(model: model))
+            return (
+                stream: service.transcribe(request),
+                unloadService: {
+                    await service.unload()
+                }
+            )
         case .whisper:
             let service = OpenCastTranscriptionService(
                 modelLocator: DownloadedWhisperModelLocator(model: model),
@@ -497,8 +505,8 @@ nonisolated struct TranscriptionProofRunner: Sendable {
             switch model {
             case .tinyEnglish:
                 "debuggers-almanac-tiny-proof.json"
-            case .largeV3:
-                largeV3ReportFileName
+            case .parakeetV2:
+                parakeetReportFileName
             }
         }
     }

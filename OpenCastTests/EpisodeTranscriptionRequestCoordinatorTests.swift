@@ -671,8 +671,8 @@ struct EpisodeTranscriptionRequestCoordinatorTests {
 
     private func modelSummary() -> OpenCastWhisperModelInstalledSummary {
         OpenCastWhisperModelInstalledSummary(
-            modelIdentifier: OpenCastWhisperModel.largeV3.rawValue,
-            version: OpenCastWhisperModel.largeV3.defaultRemoteVersion,
+            modelIdentifier: OpenCastWhisperModel.parakeetV2.rawValue,
+            version: OpenCastWhisperModel.parakeetV2.defaultRemoteVersion,
             totalByteCount: 10,
             treeSHA256: String(repeating: "b", count: 64)
         )

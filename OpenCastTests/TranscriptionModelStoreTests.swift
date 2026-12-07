@@ -29,17 +29,24 @@ struct TranscriptionModelStoreTests {
         #expect(store.selectedChoice == .fastTinyEnglish)
         #expect(store.installedSummary == FakeTranscriptionModelInstaller.fastSummary)
 
-        #expect(store.setSelectedChoice(.accurateLargeV3, modelContext: context))
-        // Accurate isn't downloaded, so the selected engine has nothing to run.
+        #expect(store.setSelectedChoice(.accurateParakeet, modelContext: context))
+        // Accurate isn't downloaded, so the selected engine has nothing to run
+        // and automatic runs fall back to Fast.
         #expect(store.installedSummary == nil)
+        #expect(try store.automaticModelSummary() == FakeTranscriptionModelInstaller.fastSummary)
 
         installer.isInstalled = true
         let reloaded = TranscriptionModelStore(installer: installer)
         reloaded.load(modelContext: context)
-        #expect(reloaded.selectedChoice == .accurateLargeV3)
+        #expect(reloaded.selectedChoice == .accurateParakeet)
         #expect(reloaded.installedSummary == installer.summary)
-        // Automatic runs stay on Fast whatever is picked.
+        // Accurate picked and downloaded: automatic runs use it.
+        #expect(try reloaded.automaticModelSummary() == installer.summary)
         #expect(try reloaded.installedModelSummary() == FakeTranscriptionModelInstaller.fastSummary)
+
+        // Fast picked: automatic runs stay on Fast even with Accurate downloaded.
+        #expect(reloaded.setSelectedChoice(.fastTinyEnglish, modelContext: context))
+        #expect(try reloaded.automaticModelSummary() == FakeTranscriptionModelInstaller.fastSummary)
 
         reloaded.resetAfterDataNuke()
         #expect(reloaded.selectedChoice == .fastTinyEnglish)
@@ -181,8 +188,8 @@ struct TranscriptionModelStoreTests {
         #expect(installer.installRequestCount == 1)
     }
 
-    @Test("Installing Accurate uses the pinned large-v3 release")
-    func installingUsesPinnedLargeV3Release() async {
+    @Test("Installing Accurate uses the pinned Parakeet release")
+    func installingUsesPinnedParakeetRelease() async {
         let installer = FakeTranscriptionModelInstaller(isInstalled: false)
         let store = TranscriptionModelStore(installer: installer)
 
@@ -190,13 +197,13 @@ struct TranscriptionModelStoreTests {
 
         #expect(await waitUntil {
             if case .installed(let installedSummary) = store.accurateState {
-                installedSummary.modelIdentifier == OpenCastWhisperModel.largeV3.rawValue
+                installedSummary.modelIdentifier == OpenCastWhisperModel.parakeetV2.rawValue
             } else {
                 false
             }
         })
-        #expect(installer.requestedInstallModel == .largeV3)
-        #expect(installer.requestedInstallVersion == OpenCastWhisperModel.largeV3.defaultRemoteVersion)
+        #expect(installer.requestedInstallModel == .parakeetV2)
+        #expect(installer.requestedInstallVersion == OpenCastWhisperModel.parakeetV2.defaultRemoteVersion)
     }
 
     @Test("Late install progress cannot overwrite installed state")
@@ -225,8 +232,8 @@ struct TranscriptionModelStoreTests {
     @Test("Manifest mismatch reports repair")
     func manifestMismatchReportsRepair() async {
         let installed = OpenCastWhisperModelInstalledSummary(
-            modelIdentifier: OpenCastWhisperModel.largeV3.rawValue,
-            version: OpenCastWhisperModel.largeV3.defaultRemoteVersion,
+            modelIdentifier: OpenCastWhisperModel.parakeetV2.rawValue,
+            version: OpenCastWhisperModel.parakeetV2.defaultRemoteVersion,
             totalByteCount: 10,
             treeSHA256: String(repeating: "1", count: 64)
         )
@@ -336,8 +343,8 @@ private final class FakeTranscriptionModelInstaller: TranscriptionModelInstallin
     init(
         isInstalled: Bool,
         summary: OpenCastWhisperModelInstalledSummary = OpenCastWhisperModelInstalledSummary(
-            modelIdentifier: OpenCastWhisperModel.largeV3.rawValue,
-            version: OpenCastWhisperModel.largeV3.defaultRemoteVersion,
+            modelIdentifier: OpenCastWhisperModel.parakeetV2.rawValue,
+            version: OpenCastWhisperModel.parakeetV2.defaultRemoteVersion,
             totalByteCount: 10,
             treeSHA256: String(repeating: "a", count: 64)
         ),
