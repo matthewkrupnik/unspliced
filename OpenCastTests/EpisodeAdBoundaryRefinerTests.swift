@@ -40,12 +40,34 @@ struct EpisodeAdBoundaryRefinerTests {
 
     @Test func bothEdgesRefineAndOriginalCutSurvivesPersistence() throws {
         let result = EpisodeAdBoundaryRefiner.refine(document(), transcript: transcript())
-        #expect(result.spans[0].startTime == 1.2)
+        // The cut starts just after "show." (ends 1.0), not at "Sponsor" (1.2).
+        #expect(result.spans[0].startTime == 1.1)
+        #expect(result.spans[0].boundaryRefinement?.start.time == 1.2)
         #expect(result.spans[0].endTime == 4)
         #expect(result.spans[0].boundaryRefinement?.originalEndTime == 8)
         let decoded = try JSONDecoder().decode(EpisodeAdAnalysisDocument.self, from: JSONEncoder().encode(result))
         #expect(decoded == result)
         #expect(EpisodeAdBoundaryRefiner.refine(decoded, transcript: transcript()).spans == result.spans)
+    }
+
+    @Test func startLeadInStopsAtEarlierSpeechAndIsCapped() {
+        var source = transcript()
+        source.segments[0].words?[2].start = 1.6
+        #expect(EpisodeAdBoundaryRefiner.refine(document(), transcript: source).spans[0].startTime == 1.1)
+
+        // A long silence or music bed before the first ad word is entered at most `maxLeadIn`.
+        source.segments[0].words?[1].end = 0.6
+        source.segments[0].words?[2].start = 5
+        source.segments[0].words?[2].end = 5.5
+        source.segments[0].words?[3].start = 5.5
+        source.segments[0].words?[3].end = 5.8
+        source.segments[0].words?[4].start = 5.8
+        source.segments[0].words?[4].end = 6
+        source.segments[0].words?[5].start = 6
+        source.segments[0].words?[5].end = 7
+        source.segments[0].words?[6].start = 7
+        let result = EpisodeAdBoundaryRefiner.refine(document(), transcript: source).spans[0]
+        #expect(result.startTime == 5 - EpisodeAdBoundaryRefiner.maxLeadIn)
     }
 
     @Test func oneUnusableEdgeKeepsOnlyThatFallback() {

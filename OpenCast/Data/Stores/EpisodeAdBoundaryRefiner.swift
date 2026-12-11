@@ -55,7 +55,7 @@ nonisolated enum EpisodeAdBoundaryRefiner {
                 start = .init(time: startTime, fallbackReason: "invalid_refined_interval")
                 end = .init(time: endTime, fallbackReason: "invalid_refined_interval")
             }
-            span.startTime = start.time
+            span.startTime = leadInStart(start.time, segments: segments)
             span.endTime = end.time
             span.startSegmentID = start.isRefined ? (span.startBoundary?.segmentID ?? startID) : startID
             span.endSegmentID = end.isRefined ? (span.endBoundary?.segmentID ?? endID) : endID
@@ -90,5 +90,25 @@ nonisolated enum EpisodeAdBoundaryRefiner {
             }
         }
         return output
+    }
+
+    static let maxLeadIn: TimeInterval = 3
+    static let speechGuard: TimeInterval = 0.1
+
+    /// Breaks often open with a sting, music, or a pause before the first ad word, and ASR word
+    /// starts run late. Pull the cut back to just after the last earlier speech, at most
+    /// `maxLeadIn` seconds, so none of the break's opening plays before the skip.
+    private static func leadInStart(_ start: TimeInterval, segments: [OpenCastTranscriptSegment]) -> TimeInterval {
+        var speechEnd = 0.0
+        for segment in segments where segment.start < start {
+            if let words = segment.words, !words.isEmpty {
+                for word in words where word.start < start {
+                    speechEnd = max(speechEnd, word.end + speechGuard)
+                }
+            } else {
+                speechEnd = max(speechEnd, segment.end + speechGuard)
+            }
+        }
+        return min(start, max(start - maxLeadIn, speechEnd))
     }
 }
