@@ -1325,6 +1325,43 @@ struct OpenCastAppModelPlaylistTests {
         #expect(relaunched.playlists.sortOrder == .name)
     }
 
+    @Test("New playlists group by show by default, follow the global setting when it is off, and the setting survives a relaunch")
+    func newPlaylistsFollowGroupByShowDefault() async throws {
+        let fixture = try await makeFixture()
+        let appModel = fixture.appModel
+        #expect(!appModel.playlistDisplaySettings.newPlaylistsSortAcrossShows)
+        #expect(appModel.playlistDisplaySettings.newPlaylistRule == .default)
+
+        let grouped = try #require(appModel.playlists.create(
+            name: "Grouped",
+            rule: appModel.playlistDisplaySettings.newPlaylistRule,
+            modelContext: fixture.context
+        ))
+        #expect(appModel.setNewPlaylistsSortAcrossShows(true, modelContext: fixture.context))
+        let mixed = try #require(appModel.playlists.create(
+            name: "Mixed",
+            rule: appModel.playlistDisplaySettings.newPlaylistRule,
+            modelContext: fixture.context
+        ))
+
+        #expect(grouped.rule?.sortsAcrossShows == nil)
+        #expect(mixed.rule?.sortsAcrossShows == true)
+        // Changing the default leaves existing playlists alone.
+        #expect(appModel.playlists.playlists.first { $0.id == grouped.id }?.rule?.sortsAcrossShows == nil)
+        #expect(appModel.lastPlaylistError == nil)
+
+        let relaunched = try makeAppModel(library: LibraryStore(localCache: SQLiteLocalLibraryCacheStore.inMemory()))
+        await relaunched.ensureCoreStoresLoaded(modelContext: ModelContext(fixture.container))
+        #expect(relaunched.playlistDisplaySettings.newPlaylistsSortAcrossShows)
+        #expect(relaunched.playlistDisplaySettings.newPlaylistRule.sortsAcrossShows == true)
+
+        #expect(relaunched.setNewPlaylistsSortAcrossShows(false, modelContext: fixture.context))
+        let reloaded = PlaylistDisplaySettingsStore()
+        reloaded.load(modelContext: ModelContext(fixture.container))
+        #expect(!reloaded.newPlaylistsSortAcrossShows)
+        #expect(reloaded.newPlaylistRule == .default)
+    }
+
     @Test("A failed sort-order save keeps the order and surfaces the error")
     func failedSortOrderSaveSurfacesError() async throws {
         let fixture = try await makeFixture(

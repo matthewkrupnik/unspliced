@@ -19,11 +19,13 @@ enum SmartPlaylistEvaluator {
             : nil
         let matches = matcher(rule: rule, library: library, downloadedEpisodeIDs: downloadedEpisodeIDs, now: now())
 
-        // Listed shows play show by show in the listed order; All Shows has
-        // no order of its own and sorts across every show. The sort order
+        // Two or more listed shows play show by show in the listed order,
+        // unless the rule sorts across them; All Shows and a single show have
+        // nothing to group and always sort across shows. The sort order
         // applies within a show, and the episode ID settles ties, since
         // Newest First has none of its own.
-        let showRanks = rule.podcastIDs.map { podcastIDs in
+        let sortsAcrossShows = rule.sortsAcrossShows == true || (rule.podcastIDs?.count ?? 0) <= 1
+        let showRanks = sortsAcrossShows ? [:] : rule.podcastIDs.map { podcastIDs in
             Dictionary(podcastIDs.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
         } ?? [:]
         let sortOrder = rule.sortOrder
@@ -39,23 +41,32 @@ enum SmartPlaylistEvaluator {
 
         // Downloaded Only reads its handful of downloads instead of the whole
         // library. The library itself is already in Newest First order with
-        // the same episode ID tie-break, so with at most one show to group
-        // that order needs no sort and stops at the limit.
+        // the same episode ID tie-break, so with no shows to group that
+        // order needs no sort and stops at the limit.
         let source = downloadedEpisodeIDs.map { episodeIDs in
             episodeIDs.compactMap { library.episode(with: $0) }
         } ?? library.episodes
 
         // A saved order can place any match first, so it orders every match
-        // before the limit applies.
+        // before the limit applies. Sorted across shows, episodes the order
+        // does not list go at the top for Newest First and the bottom for
+        // Oldest First.
         if let manualOrder = rule.manualOrder {
-            let ordered = ManualPlaylistOrder.apply(manualOrder, to: source.filter(matches), precedes: precedes)
+            let ordered = sortsAcrossShows
+                ? ManualPlaylistOrder.applyAtEnd(
+                    manualOrder,
+                    to: source.filter(matches),
+                    newcomersFirst: sortOrder == .newestFirst,
+                    precedes: precedes
+                )
+                : ManualPlaylistOrder.apply(manualOrder, to: source.filter(matches), precedes: precedes)
             return rule.limit.map { Array(ordered.prefix($0)) } ?? ordered
         }
 
         let showIDs = rule.podcastIDs.map { Set($0) }
         let isInSourceOrder = downloadedEpisodeIDs == nil
             && sortOrder == .newestFirst
-            && (rule.podcastIDs?.count ?? 0) <= 1
+            && sortsAcrossShows
         let limit = rule.limit
         var episodes: [EpisodeListItemSnapshot] = []
         for episode in source {

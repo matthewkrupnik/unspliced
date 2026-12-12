@@ -1248,6 +1248,16 @@ final class OpenCastAppModel {
         return true
     }
 
+    @discardableResult
+    func setNewPlaylistsSortAcrossShows(_ sortsAcrossShows: Bool, modelContext: ModelContext) -> Bool {
+        guard playlistDisplaySettings.setNewPlaylistsSortAcrossShows(sortsAcrossShows, modelContext: modelContext) else {
+            lastPlaylistError = playlistDisplaySettings.lastErrorMessage
+            playlistDisplaySettings.clearLastError()
+            return false
+        }
+        return true
+    }
+
     /// Starts the playlist's first unplayed episode and keeps the rest of
     /// its first `smartPlaylistQueueLimit` as what plays after it; the
     /// playlist itself is never consumed. The start comes first, so a failed

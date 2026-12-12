@@ -193,6 +193,37 @@ struct SmartPlaylistEvaluatorTests {
         #expect(evaluate(PlaylistRule(status: .all), in: fixture) == Self.oldestFirstIDs)
     }
 
+    @Test("Group by Show on plays listed shows show by show; off sorts across them, for both sorts and a limit")
+    func groupByShowOnAndOff() async throws {
+        let fixture = try await makeFixture(shows: [Self.alpha, Self.bravo])
+        let bravoFirst = [Self.bravo.feedURL, Self.alpha.feedURL]
+        func rule(_ sortOrder: PodcastEpisodeSortOrder, grouped: Bool, limit: Int? = nil) -> PlaylistRule {
+            PlaylistRule(
+                podcastIDs: bravoFirst,
+                status: .all,
+                sortOrder: sortOrder,
+                sortsAcrossShows: grouped ? nil : true,
+                limit: limit
+            )
+        }
+
+        // On: bravo's episodes, then alpha's, each in the sort order.
+        #expect(
+            evaluate(rule(.oldestFirst, grouped: true), in: fixture)
+                == ["b-old", "b-edge", "b-new", "a-old", "a-mid", "a-noduration", "a-new", "a-undated"]
+        )
+        #expect(
+            evaluate(rule(.newestFirst, grouped: true), in: fixture)
+                == ["b-new", "b-edge", "b-old", "a-new", "a-noduration", "a-mid", "a-old", "a-undated"]
+        )
+        #expect(evaluate(rule(.newestFirst, grouped: true, limit: 2), in: fixture) == ["b-new", "b-edge"])
+        // Off: show order is ignored, matching All Shows.
+        #expect(evaluate(rule(.oldestFirst, grouped: false), in: fixture) == Self.oldestFirstIDs)
+        #expect(evaluate(rule(.newestFirst, grouped: false), in: fixture) == Self.newestFirstIDs)
+        #expect(evaluate(rule(.newestFirst, grouped: false, limit: 2), in: fixture) == ["a-new", "a-noduration"])
+        #expect(evaluate(rule(.oldestFirst, grouped: false, limit: 3), in: fixture) == ["b-old", "a-old", "a-mid"])
+    }
+
     @Test("Clauses combine with AND")
     func clausesCombine() async throws {
         let fixture = try await makeFixture(shows: [Self.alpha, Self.bravo])
@@ -269,21 +300,37 @@ struct SmartPlaylistEvaluatorTests {
     @Test("A limit keeps exactly the first episodes of the unlimited order, for every sort, status and show filter")
     func limitMatchesPrefixOfUnlimitedOrder() async throws {
         let fixture = try await makeFixture(shows: [Self.alpha, Self.bravo])
-        let showFilters: [[String]?] = [nil, [Self.alpha.feedURL], [Self.alpha.feedURL, Self.bravo.feedURL]]
+        let showFilters: [[String]?] = [nil, [Self.alpha.feedURL], [Self.bravo.feedURL, Self.alpha.feedURL]]
 
         for sortOrder in PodcastEpisodeSortOrder.allCases {
             for status in PlaylistRule.statusOptions {
                 for podcastIDs in showFilters {
-                    let unlimited = evaluate(
-                        PlaylistRule(podcastIDs: podcastIDs, status: status, sortOrder: sortOrder),
-                        in: fixture
-                    )
-                    for limit in [1, 2, 3, 5, 100] {
-                        let limited = evaluate(
-                            PlaylistRule(podcastIDs: podcastIDs, status: status, sortOrder: sortOrder, limit: limit),
+                    for sortsAcrossShows in [nil, true] as [Bool?] {
+                        let unlimited = evaluate(
+                            PlaylistRule(
+                                podcastIDs: podcastIDs,
+                                status: status,
+                                sortOrder: sortOrder,
+                                sortsAcrossShows: sortsAcrossShows
+                            ),
                             in: fixture
                         )
-                        #expect(limited == Array(unlimited.prefix(limit)), "\(sortOrder) \(status) \(limit)")
+                        for limit in [1, 2, 3, 5, 100] {
+                            let limited = evaluate(
+                                PlaylistRule(
+                                    podcastIDs: podcastIDs,
+                                    status: status,
+                                    sortOrder: sortOrder,
+                                    sortsAcrossShows: sortsAcrossShows,
+                                    limit: limit
+                                ),
+                                in: fixture
+                            )
+                            #expect(
+                                limited == Array(unlimited.prefix(limit)),
+                                "\(sortOrder) \(status) \(String(describing: sortsAcrossShows)) \(limit)"
+                            )
+                        }
                     }
                 }
             }
@@ -329,22 +376,29 @@ struct SmartPlaylistEvaluatorTests {
         )
     }
 
-    @Test("An unsaved episode goes beside its show's closest-dated saved episode, on the side the sort puts it")
-    func manualOrderPlacesBesideClosestSibling() async throws {
+    @Test("All Shows and a single show place unsaved episodes like an ungrouped playlist: at the top for Newest First, the bottom for Oldest First")
+    func manualOrderWithNothingToGroupPlacesAtEnds() async throws {
         let fixture = try await makeFixture(shows: [Self.alpha, Self.bravo])
         let saved = ["b-new", "a-old", "b-old"]
 
-        // b-edge is closest to b-new and older, so it goes before it; alpha's
-        // dated newcomers all sit nearest a-old and are newer, so they follow
-        // it in rule order. The undated one sorts last, so it goes last.
         #expect(
             evaluate(PlaylistRule(status: .all, manualOrder: saved), in: fixture)
-                == ["b-edge", "b-new", "a-old", "a-mid", "a-noduration", "a-new", "b-old", "a-undated"]
+                == ["b-new", "a-old", "b-old", "a-mid", "b-edge", "a-noduration", "a-new", "a-undated"]
         )
         #expect(
             evaluate(PlaylistRule(status: .all, sortOrder: .newestFirst, manualOrder: saved), in: fixture)
-                == ["b-new", "a-new", "a-noduration", "b-edge", "a-mid", "a-old", "b-old", "a-undated"]
+                == ["a-new", "a-noduration", "b-edge", "a-mid", "a-undated", "b-new", "a-old", "b-old"]
         )
+        // The hidden flag changes nothing when there is nothing to group.
+        #expect(
+            evaluate(PlaylistRule(status: .all, sortsAcrossShows: true, manualOrder: saved), in: fixture)
+                == evaluate(PlaylistRule(status: .all, manualOrder: saved), in: fixture)
+        )
+        let alphaOnly = PlaylistRule(podcastIDs: [Self.alpha.feedURL], status: .all, manualOrder: ["a-old", "a-new"])
+        #expect(evaluate(alphaOnly, in: fixture) == ["a-old", "a-new", "a-mid", "a-noduration", "a-undated"])
+        var alphaNewestFirst = alphaOnly
+        alphaNewestFirst.sortOrder = .newestFirst
+        #expect(evaluate(alphaNewestFirst, in: fixture) == ["a-noduration", "a-mid", "a-undated", "a-old", "a-new"])
     }
 
     @Test("An unsaved episode of a show with no saved episodes goes where the rule's order puts it")
@@ -361,6 +415,45 @@ struct SmartPlaylistEvaluatorTests {
             evaluate(bravoFirst, in: fixture)
                 == ["b-old", "b-edge", "b-new", "a-mid", "a-noduration", "a-new", "a-old", "a-undated"]
         )
+    }
+
+    @Test("With Group by Show on, unsaved episodes go beside their show's closest saved episode; off, they go at the top for Newest First and the bottom for Oldest First")
+    func manualOrderGroupByShowOnAndOff() async throws {
+        let fixture = try await makeFixture(shows: [Self.alpha, Self.bravo])
+        let saved = ["b-new", "a-old", "b-old"]
+        func rule(_ sortOrder: PodcastEpisodeSortOrder, grouped: Bool, limit: Int? = nil) -> PlaylistRule {
+            PlaylistRule(
+                podcastIDs: [Self.bravo.feedURL, Self.alpha.feedURL],
+                status: .all,
+                sortOrder: sortOrder,
+                sortsAcrossShows: grouped ? nil : true,
+                limit: limit,
+                manualOrder: saved
+            )
+        }
+
+        // On: b-edge sits just before b-new, alpha's dated newcomers follow
+        // a-old, and the undated one goes last.
+        #expect(
+            evaluate(rule(.oldestFirst, grouped: true), in: fixture)
+                == ["b-edge", "b-new", "a-old", "a-mid", "a-noduration", "a-new", "b-old", "a-undated"]
+        )
+        // Off: the saved order stays together, with every unsaved episode
+        // after it (Oldest First) or before it (Newest First), in sort order.
+        #expect(
+            evaluate(rule(.oldestFirst, grouped: false), in: fixture)
+                == ["b-new", "a-old", "b-old", "a-mid", "b-edge", "a-noduration", "a-new", "a-undated"]
+        )
+        #expect(
+            evaluate(rule(.newestFirst, grouped: false), in: fixture)
+                == ["a-new", "a-noduration", "b-edge", "a-mid", "a-undated", "b-new", "a-old", "b-old"]
+        )
+        #expect(evaluate(rule(.newestFirst, grouped: false, limit: 2), in: fixture) == ["a-new", "a-noduration"])
+        #expect(evaluate(rule(.oldestFirst, grouped: false, limit: 4), in: fixture) == ["b-new", "a-old", "b-old", "a-mid"])
+        // Off with nothing unsaved, the saved order is the whole playlist.
+        var everySaved = rule(.newestFirst, grouped: false)
+        everySaved.manualOrder = ["b-old", "a-new", "a-undated", "b-new", "a-mid", "a-old", "b-edge", "a-noduration"]
+        #expect(evaluate(everySaved, in: fixture) == everySaved.manualOrder)
     }
 
     @Test("A saved order whose episodes all left reproduces the rule's order")

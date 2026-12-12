@@ -109,6 +109,15 @@ struct SettingsPlaybackView: View {
             } footer: {
                 Text("When off, tapping an episode opens its details and the play button beside it starts playback.")
             }
+
+            Section {
+                Toggle("Group by Show", isOn: newPlaylistsGroupByShowBinding)
+                    .accessibilityIdentifier("playback-new-playlists-group-by-show-toggle")
+            } header: {
+                Text("New Playlists")
+            } footer: {
+                Text("When on, a playlist with picked shows plays them one show at a time, in your show order. When off, it mixes their episodes in the playlist's sort order. Each playlist can change this in its settings.")
+            }
         }
         .settingsSubscreen(title: "Playback")
     }
@@ -166,6 +175,14 @@ struct SettingsPlaybackView: View {
             appModel.playbackSettings.showsPrivateNoteButtons
         } set: { isEnabled in
             _ = appModel.setPrivateNoteButtonsEnabled(isEnabled, modelContext: modelContext)
+        }
+    }
+
+    private var newPlaylistsGroupByShowBinding: Binding<Bool> {
+        Binding {
+            !appModel.playlistDisplaySettings.newPlaylistsSortAcrossShows
+        } set: { groupsByShow in
+            _ = appModel.setNewPlaylistsSortAcrossShows(!groupsByShow, modelContext: modelContext)
         }
     }
 

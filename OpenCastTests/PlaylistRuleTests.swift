@@ -219,6 +219,21 @@ struct PlaylistRuleTests {
         #expect(!PlaylistRule.default.encodedJSON().contains("manualOrder"))
     }
 
+    @Test("Sorting across shows round-trips as a sorted key, and a grouped rule encodes as before")
+    func sortsAcrossShowsEncoding() throws {
+        let rule = PlaylistRule(podcastIDs: [Self.alphaID, Self.bravoID], status: .all, sortsAcrossShows: true)
+
+        #expect(try #require(PlaylistRule.decode(rule.encodedJSON())) == rule)
+        #expect(
+            rule.encodedJSON()
+                == #"{"downloadedOnly":false,"podcastIDs":["https://example.com/alpha.xml","https://example.com/bravo.xml"],"#
+                + #""sortOrder":"oldestFirst","sortsAcrossShows":true,"status":"all","version":1}"#
+        )
+        #expect(PlaylistRule(sortsAcrossShows: false).normalized() == PlaylistRule())
+        #expect(PlaylistRule.decode(#"{"sortsAcrossShows":false,"version":1}"#)?.sortsAcrossShows == nil)
+        #expect(!PlaylistRule.default.encodedJSON().contains("sortsAcrossShows"))
+    }
+
     @Test("Normalizing deduplicates a manual order in its order and turns an empty one into none")
     func normalizingManualOrder() {
         #expect(PlaylistRule(manualOrder: ["e2", "e1", "e2"]).normalized().manualOrder == ["e2", "e1"])

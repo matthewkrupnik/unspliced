@@ -6,7 +6,8 @@ import Foundation
 /// closest-dated saved episode, before or after it as the rule would order
 /// the two, or, with none, before the first saved episode the rule would put
 /// after it. Episodes placed at the same spot follow the rule's order, so an
-/// empty saved order reproduces the rule's order.
+/// empty saved order reproduces the rule's order. Only a playlist grouped
+/// show by show uses this; every other playlist uses `applyAtEnd`.
 nonisolated enum ManualPlaylistOrder {
     /// The most episodes a drag saves: each ID is a 64-character hash, and the
     /// order syncs inside the playlist's record.
@@ -17,16 +18,7 @@ nonisolated enum ManualPlaylistOrder {
         to matches: [EpisodeListItemSnapshot],
         precedes: (EpisodeListItemSnapshot, EpisodeListItemSnapshot) -> Bool
     ) -> [EpisodeListItemSnapshot] {
-        let matchesByID = Dictionary(matches.map { ($0.episodeID, $0) }, uniquingKeysWith: { first, _ in first })
-        var placedIDs = Set<String>()
-        let placed = manualOrder.compactMap { episodeID -> EpisodeListItemSnapshot? in
-            guard placedIDs.insert(episodeID).inserted else {
-                return nil
-            }
-            return matchesByID[episodeID]
-        }
-        placedIDs = Set(placed.map(\.episodeID))
-        let newcomers = matches.filter { !placedIDs.contains($0.episodeID) }
+        let (placed, newcomers) = split(manualOrder, matches)
         guard !newcomers.isEmpty else {
             return placed
         }
@@ -48,6 +40,37 @@ nonisolated enum ManualPlaylistOrder {
             }
         }
         return ordered
+    }
+
+    /// For a playlist sorted across shows: saved episodes keep their order,
+    /// and every episode the order does not list goes before them all when
+    /// `newcomersFirst`, otherwise after them all, in the rule's order.
+    static func applyAtEnd(
+        _ manualOrder: [String],
+        to matches: [EpisodeListItemSnapshot],
+        newcomersFirst: Bool,
+        precedes: (EpisodeListItemSnapshot, EpisodeListItemSnapshot) -> Bool
+    ) -> [EpisodeListItemSnapshot] {
+        let (placed, newcomers) = split(manualOrder, matches)
+        let sortedNewcomers = newcomers.sorted(by: precedes)
+        return newcomersFirst ? sortedNewcomers + placed : placed + sortedNewcomers
+    }
+
+    /// The matches the order lists, in its order, and the rest in match order.
+    private static func split(
+        _ manualOrder: [String],
+        _ matches: [EpisodeListItemSnapshot]
+    ) -> (placed: [EpisodeListItemSnapshot], newcomers: [EpisodeListItemSnapshot]) {
+        let matchesByID = Dictionary(matches.map { ($0.episodeID, $0) }, uniquingKeysWith: { first, _ in first })
+        var placedIDs = Set<String>()
+        let placed = manualOrder.compactMap { episodeID -> EpisodeListItemSnapshot? in
+            guard placedIDs.insert(episodeID).inserted else {
+                return nil
+            }
+            return matchesByID[episodeID]
+        }
+        placedIDs = Set(placed.map(\.episodeID))
+        return (placed, matches.filter { !placedIDs.contains($0.episodeID) })
     }
 
     /// Where a newcomer goes: an index into the saved episodes, before which

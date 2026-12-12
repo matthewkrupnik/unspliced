@@ -3,7 +3,8 @@ import Foundation
 /// A playlist's saved rule, stored as JSON in `PlaylistRecord.ruleJSON`.
 /// Clauses combine with AND and are evaluated over the subscribed library.
 /// Listed shows play show by show, in the listed order, with `sortOrder`
-/// ordering each show's episodes; All Shows sorts across every show.
+/// ordering each show's episodes; All Shows sorts across every show, and so
+/// do listed shows when `sortsAcrossShows` is set.
 /// A `manualOrder`, saved by dragging rows, overrides that order; the rule's
 /// order then only places episodes the saved order does not list.
 /// Every optional defaults to nil and an absent key decodes to that nil, so
@@ -33,6 +34,11 @@ nonisolated struct PlaylistRule: Codable, Hashable, Sendable {
     var maximumAgeDays: Int?
     /// Within each listed show, or across All Shows; only `sortOptions`.
     var sortOrder: PodcastEpisodeSortOrder = .oldestFirst
+    /// True sorts listed shows' episodes together by `sortOrder`, ignoring
+    /// show order; nil groups two or more listed shows show by show (All
+    /// Shows and a single show always sort across), and false is never stored,
+    /// so a grouped rule encodes as before. An older build ignores the key.
+    var sortsAcrossShows: Bool?
     /// Nil means No Limit.
     var limit: Int?
     /// Episode IDs in the order the listener dragged them; nil means the
@@ -49,6 +55,7 @@ nonisolated struct PlaylistRule: Codable, Hashable, Sendable {
         case maximumMinutes
         case maximumAgeDays
         case sortOrder
+        case sortsAcrossShows
         case limit
         case manualOrder
     }
@@ -78,6 +85,7 @@ nonisolated extension PlaylistRule {
             maximumMinutes: try container.decodeIfPresent(Int.self, forKey: .maximumMinutes),
             maximumAgeDays: try container.decodeIfPresent(Int.self, forKey: .maximumAgeDays),
             sortOrder: try container.decodeIfPresent(PodcastEpisodeSortOrder.self, forKey: .sortOrder) ?? .oldestFirst,
+            sortsAcrossShows: try container.decodeIfPresent(Bool.self, forKey: .sortsAcrossShows),
             limit: try container.decodeIfPresent(Int.self, forKey: .limit),
             manualOrder: try container.decodeIfPresent([String].self, forKey: .manualOrder)
         )
@@ -106,8 +114,8 @@ nonisolated extension PlaylistRule {
 
     /// The canonical form: show and manual-order IDs deduplicated in their
     /// listed order, out-of-range numbers dropped, a sort outside
-    /// `sortOptions` reset to Oldest First, and the Downloaded filter moved to
-    /// its own clause.
+    /// `sortOptions` reset to Oldest First, a false `sortsAcrossShows` dropped,
+    /// and the Downloaded filter moved to its own clause.
     func normalized() -> PlaylistRule {
         var rule = self
         if let podcastIDs {
@@ -122,6 +130,9 @@ nonisolated extension PlaylistRule {
         }
         if !Self.sortOptions.contains(sortOrder) {
             rule.sortOrder = .oldestFirst
+        }
+        if sortsAcrossShows == false {
+            rule.sortsAcrossShows = nil
         }
         if let limit, limit <= 0 {
             rule.limit = nil

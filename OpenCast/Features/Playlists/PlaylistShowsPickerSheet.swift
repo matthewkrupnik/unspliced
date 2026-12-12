@@ -47,7 +47,7 @@ struct PlaylistShowsPickerSheet: View {
                 .navigationTitle(isReordering ? "Play Order" : "Shows")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    if isReordering || (searchText.isEmpty && ordered.count > 1) {
+                    if isReordering || (searchText.isEmpty && ordered.count > 1 && rule.sortsAcrossShows != true) {
                         ToolbarItem(placement: .topBarLeading) {
                             Button(isReordering ? "Pick Shows" : "Reorder", action: toggleReordering)
                                 .accessibilityIdentifier("Shows Picker Reorder")
@@ -109,7 +109,7 @@ struct PlaylistShowsPickerSheet: View {
             } header: {
                 Text("From Shows")
             } footer: {
-                if pickedCount > 1, searchText.isEmpty {
+                if pickedCount > 1, searchText.isEmpty, rule.sortsAcrossShows != true {
                     Text("Episodes play show by show, in the order you picked them. Tap Reorder to change it.")
                 }
             }

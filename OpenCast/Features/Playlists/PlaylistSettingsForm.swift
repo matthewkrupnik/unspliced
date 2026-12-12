@@ -100,8 +100,21 @@ private struct PlaylistRuleSections: View {
                     }
                 }
                 .accessibilityIdentifier("Smart Rule Sort")
+
+                if (rule.podcastIDs?.count ?? 0) > 1 {
+                    Toggle("Group by Show", isOn: groupsByShowBinding)
+                        .accessibilityIdentifier("Smart Rule Group by Show")
+                }
             } header: {
                 Text("Order")
+            } footer: {
+                if (rule.podcastIDs?.count ?? 0) > 1 {
+                    Text(
+                        rule.sortsAcrossShows == true
+                            ? "Episodes from your shows play mixed together, in sort order."
+                            : "Episodes play one show at a time, in your show order."
+                    )
+                }
             }
         }
     }
@@ -138,6 +151,16 @@ private struct PlaylistRuleSections: View {
             var updated = rule
             updated.sortOrder = sortOrder
             updated.manualOrder = nil
+            commit(updated)
+        }
+    }
+
+    private var groupsByShowBinding: Binding<Bool> {
+        Binding {
+            rule.sortsAcrossShows != true
+        } set: { groupsByShow in
+            var updated = rule
+            updated.sortsAcrossShows = groupsByShow ? nil : true
             commit(updated)
         }
     }

@@ -368,7 +368,12 @@ struct LibraryView: View {
 
     private func createPlaylist(name: String, tint: PlaylistTint) {
         let summary = appModel.performPlaylistMutation {
-            appModel.playlists.create(name: name, tint: tint, modelContext: modelContext)
+            appModel.playlists.create(
+                name: name,
+                rule: appModel.playlistDisplaySettings.newPlaylistRule,
+                tint: tint,
+                modelContext: modelContext
+            )
         }
         pendingOpenPlaylistID = summary?.playlistID
     }
