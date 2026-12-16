@@ -11,7 +11,9 @@ pub const V3_TERRA_MODEL: &str = "gpt-6.1-terra";
 /// Terra's own namespace: same prompt and validator, different model and
 /// transport (OpenAI Responses). The service tier is not part of it: flex
 /// and default serve the same model, so their results are interchangeable.
-pub const V3_TERRA_REVISION: &str = "2026-12-04.1-terra-medium";
+pub const V3_TERRA_REVISION: &str = "2026-12-15.1-terra-medium";
+/// Before sponsored interviews that are the episode stopped counting as ads.
+pub const V3_TERRA_PREVIOUS_REVISION: &str = "2026-12-04.1-terra-medium";
 /// `true` makes each Terra window's first attempt ask for OpenAI's flex
 /// tier; anything else, or nothing, uses the default tier throughout.
 pub const OPENAI_FLEX_ENV_VAR: &str = "AD_ANALYSIS_OPENAI_FLEX";
@@ -95,7 +97,7 @@ impl AnalysisPolicy {
         match self {
             Self::V2 => fingerprint.to_string(),
             Self::V3 => format!("a3.20261020b.{fingerprint}"),
-            Self::V3Terra => format!("a3.20261204t.{fingerprint}"),
+            Self::V3Terra => format!("a3.20261215t.{fingerprint}"),
         }
     }
 
@@ -149,9 +151,16 @@ impl AnalysisPolicy {
 /// Untagged polls probe the pre-handle namespaces plus the serving v3 one.
 /// No arbitrary DO names.
 pub fn poll_object_names(handle: &str, serving: AnalysisPolicy) -> Option<Vec<String>> {
-    if let Some(fingerprint) = handle.strip_prefix("a3.20261204t.") {
+    if let Some(fingerprint) = handle.strip_prefix("a3.20261215t.") {
         return crate::job::valid_fingerprint(fingerprint)
             .then(|| vec![AnalysisPolicy::V3Terra.job_object_name(fingerprint)]);
+    }
+    if let Some(fingerprint) = handle.strip_prefix("a3.20261204t.") {
+        return crate::job::valid_fingerprint(fingerprint).then(|| {
+            vec![format!(
+                "ad-analysis:v3:{V3_TERRA_PREVIOUS_REVISION}:terra61-medium:w800:r1:job:{fingerprint}"
+            )]
+        });
     }
     if let Some(fingerprint) = handle.strip_prefix("a3.20261020b.") {
         return crate::job::valid_fingerprint(fingerprint)

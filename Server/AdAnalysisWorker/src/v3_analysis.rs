@@ -132,6 +132,9 @@ async fn analyze_window(
             },
         ));
     }
+    if !promo_v3::repairable(&validation.issues) {
+        return Err(incomplete(execution, policy, &validation.issues));
+    }
     execution.check()?;
     let previous = first
         .output

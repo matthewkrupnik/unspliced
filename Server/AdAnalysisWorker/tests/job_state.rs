@@ -460,9 +460,9 @@ fn revision_handles_bind_old_completed_records_and_failures_stay_readable() {
 fn terra_has_its_own_namespace_and_untagged_polls_follow_the_serving_model() {
     use opencast_ad_analysis_worker::policy::{self, AnalysisPolicy};
     let handle = AnalysisPolicy::V3Terra.job_handle("fingerprint-123");
-    assert_eq!(handle, "a3.20261204t.fingerprint-123");
+    assert_eq!(handle, "a3.20261215t.fingerprint-123");
     let terra =
-        "ad-analysis:v3:2026-12-04.1-terra-medium:terra61-medium:w800:r1:job:fingerprint-123";
+        "ad-analysis:v3:2026-12-15.1-terra-medium:terra61-medium:w800:r1:job:fingerprint-123";
     // A tagged handle resolves to its own namespace whatever is serving now.
     for serving in [
         AnalysisPolicy::V3,
@@ -474,6 +474,15 @@ fn terra_has_its_own_namespace_and_untagged_polls_follow_the_serving_model() {
             vec![terra.to_string()]
         );
     }
+    assert!(policy::poll_object_names("a3.20261215t.../escape", AnalysisPolicy::V3Terra).is_none());
+    // The pre-sponsored-interview revision's handles stay addressable.
+    assert_eq!(
+        policy::poll_object_names("a3.20261204t.fingerprint-123", AnalysisPolicy::V3Terra).unwrap(),
+        vec![
+            "ad-analysis:v3:2026-12-04.1-terra-medium:terra61-medium:w800:r1:job:fingerprint-123"
+                .to_string()
+        ]
+    );
     assert!(policy::poll_object_names("a3.20261204t.../escape", AnalysisPolicy::V3Terra).is_none());
     let flash = AnalysisPolicy::V3.job_object_name("fingerprint-123");
     // Untagged polls probe only the serving v3 namespace, never both.

@@ -90,6 +90,15 @@ pub fn preserves_verified_breaks(before: &Validation, after: &Validation) -> boo
     })
 }
 
+/// An over-long break is a classification disagreement, not a receipt error:
+/// the corrective turn re-sends the same answer (three live runs on
+/// 2026-12-15 did), so a window whose only issues are durations skips it.
+pub fn repairable(issues: &[String]) -> bool {
+    !issues
+        .iter()
+        .all(|issue| issue.starts_with("v3_break_duration:"))
+}
+
 /// Also retain the evidence of rejected candidates when it can be located in
 /// the source. This catches the incident's otherwise easy "repair": silently
 /// deleting 106–398 and keeping only the three valid breaks. A repeated quote

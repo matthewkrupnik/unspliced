@@ -208,6 +208,24 @@ it("can correct a nonexistent evidence quote while retaining the same break", as
   expect(payloads).toHaveLength(2);
 });
 
+it("fails an over-long break without a corrective turn", async () => {
+  // 0-798.8 s exceeds MAX_BREAK_SECONDS; repair re-sends the same answer.
+  responses.push(
+    reply([
+      {
+        ...span,
+        start_segment_id: 20,
+        end_segment_id: 120,
+        end_quote: "Subscribe wherever you listen to podcasts",
+      },
+    ]),
+  );
+  const response = await analyze(request());
+  expect(response.status).toBe(422);
+  expect(await response.json()).toMatchObject({ error: "ad_analysis_incomplete" });
+  expect(payloads).toHaveLength(1);
+});
+
 it("rejects syntactically valid truncated output after one correction", async () => {
   responses.push(reply([], "MAX_TOKENS"), reply([], "MAX_TOKENS"));
   const response = await analyze(request());

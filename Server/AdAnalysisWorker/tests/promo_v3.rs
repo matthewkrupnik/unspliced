@@ -531,7 +531,7 @@ fn serving_bundle_cache_and_quota_are_policy_specific() {
     assert_eq!(AnalysisPolicy::V3.api_key_secret(), "GEMINI_API_KEY");
     assert_eq!(
         AnalysisPolicy::V3Terra.revision(),
-        "2026-12-04.1-terra-medium"
+        "2026-12-15.1-terra-medium"
     );
     assert_ne!(
         AnalysisPolicy::V3Terra.revision(),
@@ -733,4 +733,33 @@ fn source_size_and_finite_execution_allowance_have_different_meanings() {
 
 fn types_max() -> usize {
     opencast_ad_analysis_worker::types::MAX_SEGMENTS
+}
+
+#[test]
+fn only_duration_issues_skip_the_corrective_turn() {
+    let issues = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert!(!promo_v3::repairable(&issues(&[
+        "v3_break_duration:16-395"
+    ])));
+    assert!(!promo_v3::repairable(&issues(&[
+        "v3_break_duration:16-119",
+        "v3_break_duration:120-260",
+    ])));
+    // Any receipt issue alongside still earns the one repair.
+    assert!(promo_v3::repairable(&issues(&[
+        "v3_break_duration:16-119",
+        "v3_boundary_receipt_mismatch:120-260",
+    ])));
+    assert!(promo_v3::repairable(&issues(&["v3_missing_output"])));
+}
+
+#[test]
+fn prompt_limits_sponsored_interviews_to_interruptions() {
+    assert!(promo_v3::INSTRUCTIONS.contains(
+        "An explicitly sponsored interview that interrupts the program belongs to its sponsor read"
+    ));
+    assert!(promo_v3::INSTRUCTIONS
+        .contains("is the episode's main content rather than an interruption of it"));
+    assert!(promo_v3::INSTRUCTIONS.contains("No advertising break lasts longer than 10 minutes."));
+    assert_eq!(promo_v3::MAX_BREAK_SECONDS, 600.0);
 }
