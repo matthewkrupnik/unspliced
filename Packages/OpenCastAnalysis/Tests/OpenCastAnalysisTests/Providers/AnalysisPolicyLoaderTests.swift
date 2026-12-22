@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 @testable import OpenCastAnalysis
 @testable import OpenCastAnalysisProviders
@@ -283,11 +284,22 @@ struct AnalysisPolicyLoaderTests {
     func servedBakedVersionIsNotAFallback() async throws {
         defer { cleanUp() }
         let version = BakedAnalysisPolicy.bundleVersion
-        let fetcher = try ScriptedPolicyFetcher(.documents(
-            bundle: PolicyTestSupport.gatewayFile("manifests/analysis-policy/v\(version).json"),
-            signature: PolicyTestSupport.gatewayFile("manifests/analysis-policy/v\(version).json.sig")
-        ))
-        let snapshot = await loader(fetcher, verifier: .pinned).refresh()
+        let bundle = try PolicyTestSupport.gatewayFile("manifests/analysis-policy/v\(version).json")
+        let key = Curve25519.Signing.PrivateKey()
+        func hex(_ bytes: some Sequence<UInt8>) -> String { bytes.map { String(format: "%02x", $0) }.joined() }
+        let signature = try JSONSerialization.data(withJSONObject: [
+            "schema_version": 1,
+            "algorithm": "ed25519",
+            "key_id": "loader-test",
+            "bundle_version": version,
+            "sha256": hex(SHA256.hash(data: bundle)),
+            "signature": hex(key.signature(for: bundle)),
+        ])
+        let verifier = AnalysisPolicySignatureVerifier(
+            publicKeyHex: hex(key.publicKey.rawRepresentation),
+            keyID: "loader-test"
+        )
+        let snapshot = await loader(ScriptedPolicyFetcher(.documents(bundle: bundle, signature: signature)), verifier: verifier).refresh()
         #expect(snapshot.source == .baked)
         #expect(snapshot.fallbackReason == nil)
         #expect(snapshot.lastRefreshFailure == nil)

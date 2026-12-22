@@ -24,6 +24,7 @@ URL = "https://openrouter.ai/api/v1/chat/completions"
 
 class OpenRouterAdapter(Adapter):
     provider = "openrouter"
+    route = "openrouter"
     supported_thinking = ("default", "low", "medium", "high")
     usage_notes = "output = completion_tokens (includes reasoning_tokens)"
 

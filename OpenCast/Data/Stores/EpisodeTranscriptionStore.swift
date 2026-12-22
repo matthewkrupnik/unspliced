@@ -1189,6 +1189,11 @@ final class EpisodeTranscriptionStore {
             runID: runID,
             modelContext: modelContext
         )
+        // Before anything throws: this partial is now in the prior transcript's own file, and a
+        // restore would read it as completed.
+        if priorCompletedTranscriptSnapshot?.transcriptRelativePath == relativePath {
+            priorCompletedTranscriptSnapshot = nil
+        }
         if !ignoresCancellation {
             try Task.checkCancellation()
         }
@@ -1574,13 +1579,14 @@ final class EpisodeTranscriptionStore {
         discardingPartialAt relativePath: String?,
         modelContext: ModelContext
     ) throws {
-        if let relativePath, relativePath != snapshot.transcriptRelativePath {
-            try fileStore.delete(relativePath: relativePath)
-        }
         snapshot.restore(onto: record)
         record.updatedAt = .now
         try commit(episodeID: record.episodeID, modelContext: modelContext, resort: true)
         clearFailure(episodeID: record.episodeID)
+        // After the commit: a partial that cannot be deleted must not keep the transcript away.
+        if let relativePath, relativePath != snapshot.transcriptRelativePath {
+            try? fileStore.delete(relativePath: relativePath)
+        }
         AdFreePassBackgroundRunLog.record(
             "transcription restored prior completed transcript episodeID=\(record.episodeID) model=\(record.modelIdentifier)"
         )

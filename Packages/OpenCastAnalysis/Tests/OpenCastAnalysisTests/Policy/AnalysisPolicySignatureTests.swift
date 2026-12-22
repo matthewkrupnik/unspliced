@@ -6,7 +6,8 @@ import Testing
 struct AnalysisPolicySignatureTests {
     @Test("Pinned verifier accepts the production-signed bundle and model manifest")
     func pinnedVerifierAcceptsProductionSignedDocuments() throws {
-        let version = BakedAnalysisPolicy.bundleVersion
+        // The last bundle upstream signed: the fork's own later bundles only ship baked in.
+        let version = 4
         try AnalysisPolicySignatureVerifier.pinned.verify(
             bundleData: PolicyTestSupport.gatewayFile("manifests/analysis-policy/v\(version).json"),
             signatureData: PolicyTestSupport.gatewayFile("manifests/analysis-policy/v\(version).json.sig")

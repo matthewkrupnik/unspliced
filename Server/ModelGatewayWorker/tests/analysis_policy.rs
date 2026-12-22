@@ -20,7 +20,10 @@ use opencast_transcript_analysis_worker::{
 use serde_json::{json, Value};
 use std::{fs, path::PathBuf};
 
-const CURRENT_VERSION: u32 = 4;
+const CURRENT_VERSION: u32 = 8;
+/// The last bundle upstream signed. The fork does not hold the pinned key, so
+/// its own later bundles ship baked into the app and carry no signature.
+const SIGNED_VERSION: u32 = 4;
 
 fn worker_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -87,8 +90,8 @@ fn checked_in_bundle_equals_the_generator_output() {
 #[test]
 fn checked_in_bundle_signature_verifies_with_the_pinned_key() {
     verify_policy_bytes(
-        &checked_in(CURRENT_VERSION),
-        &checked_in_signature(CURRENT_VERSION),
+        &checked_in(SIGNED_VERSION),
+        &checked_in_signature(SIGNED_VERSION),
         PINNED_PUBLIC_KEY_HEX,
         SIGNATURE_KEY_ID,
     )
@@ -197,46 +200,48 @@ fn generated_values_come_from_the_worker_constants() {
         promo_v3::MAX_REPAIR_FEEDBACK_BYTES
     );
 
-    let providers: Vec<_> = ad
-        .qualified_models
-        .iter()
-        .map(|m| m.provider.as_str())
-        .collect();
-    assert_eq!(providers, ["google", "openai"]);
-    for entry in &ad.qualified_models {
-        assert_eq!(entry.thinking, "medium");
+    let chapters = &bundle.features.chapters_summary;
+    fn model(entry: &analysis_policy::ModelEntry) -> (&str, &str, &str) {
+        (
+            entry.provider.as_str(),
+            entry.model_id.as_str(),
+            entry.thinking.as_str(),
+        )
+    }
+    assert_eq!(
+        ad.qualified_models.iter().map(model).collect::<Vec<_>>(),
+        [
+            ("google", ad_policy::V3_MODEL, "medium"),
+            ("openai", "gpt-6.1-terra", "high")
+        ]
+    );
+    assert_eq!(
+        chapters
+            .allowed_models
+            .iter()
+            .map(model)
+            .collect::<Vec<_>>(),
+        [
+            ("google", analysis_policy::CHAPTERS_GOOGLE_MODEL, "medium"),
+            ("openai", "gpt-6.1-terra", "medium")
+        ]
+    );
+    for additional in [&ad.additional_models, &chapters.additional_models] {
+        assert_eq!(
+            additional.iter().map(model).collect::<Vec<_>>(),
+            [
+                ("google", "gemini-4-hydrogen", "medium"),
+                ("openai", "gpt-6.1-sol", "medium"),
+            ]
+        );
+    }
+    for entry in ad.qualified_models.iter().chain(&ad.additional_models) {
         assert_eq!(entry.max_output_tokens, ad_prompt::GEMINI_MAX_OUTPUT_TOKENS);
         assert_eq!(
             entry.per_call_timeout_seconds,
             ad_policy::V3_MAX_CALL_SECONDS
         );
         assert_eq!(entry.run_budget_seconds, ad_policy::V3_EXECUTION_SECONDS);
-    }
-    assert_eq!(ad.qualified_models[0].model_id, ad_policy::V3_MODEL);
-    assert_eq!(ad.qualified_models[1].model_id, "gpt-6.1-sol");
-    // Each additional Gemini entry is the default entry with its own model,
-    // label and thinking.
-    let chapters = &bundle.features.chapters_summary;
-    for (additional, default) in [
-        (&ad.additional_models, &ad.qualified_models[0]),
-        (&chapters.additional_models, &chapters.allowed_models[0]),
-    ] {
-        assert_eq!(
-            additional
-                .iter()
-                .map(|entry| (entry.model_id.as_str(), entry.thinking.as_str()))
-                .collect::<Vec<_>>(),
-            analysis_policy::GOOGLE_ADDITIONAL_MODELS
-        );
-        for entry in additional {
-            let as_default = analysis_policy::ModelEntry {
-                model_id: default.model_id.clone(),
-                label: default.label.clone(),
-                thinking: default.thinking.clone(),
-                ..entry.clone()
-            };
-            assert_eq!(&as_default, default);
-        }
     }
     assert_eq!(
         bundle
@@ -247,6 +252,7 @@ fn generated_values_come_from_the_worker_constants() {
         [
             ("google", "gemini-3.8-flash"),
             ("google", "gemini-4-hydrogen"),
+            ("openai", "gpt-6.1-terra"),
             ("openai", "gpt-6.1-sol")
         ]
     );
@@ -278,22 +284,11 @@ fn generated_values_come_from_the_worker_constants() {
     assert_eq!(key_url("google"), Some(analysis_policy::GOOGLE_KEY_URL));
     assert_eq!(key_url("openai"), Some(analysis_policy::OPENAI_KEY_URL));
 
-    // The two golden models, qualified for Chapters & Summary with the
-    // Chapters worker's own output cap, first-call timeout and run budget.
-    let expected: Vec<(&str, &str)> = vec![
-        ("google", analysis_policy::CHAPTERS_GOOGLE_MODEL),
-        ("openai", analysis_policy::OPENAI_GOLDEN_MODEL),
-    ];
-    assert_eq!(
-        chapters
-            .allowed_models
-            .iter()
-            .map(|entry| (entry.provider.as_str(), entry.model_id.as_str()))
-            .collect::<Vec<_>>(),
-        expected
-    );
-    for entry in &chapters.allowed_models {
-        assert_eq!(entry.thinking, analysis_policy::CHAPTERS_THINKING);
+    for entry in chapters
+        .allowed_models
+        .iter()
+        .chain(&chapters.additional_models)
+    {
         assert_eq!(
             entry.max_output_tokens,
             chapters_prompt::GEMINI_MAX_OUTPUT_TOKENS
@@ -597,11 +592,10 @@ fn relational_rules_reject_what_the_schema_cannot_express() {
     assert!(rejected(
         &|b| b.trial.endpoint = "https://trial.example.com".to_string()
     ));
-    assert!(!rejected(&|b| b
-        .features
-        .ad_detection
-        .qualified_models
-        .truncate(1)));
+    assert!(!rejected(&|b| {
+        b.features.ad_detection.qualified_models.truncate(1);
+        b.features.ad_detection.additional_models.truncate(1);
+    }));
     assert!(!rejected(&|b| {
         b.providers.get_mut("openai").unwrap().key_url = None;
     }));
@@ -624,10 +618,7 @@ fn relational_rules_reject_what_the_schema_cannot_express() {
         b.features.chapters_summary.additional_models = vec![extra_gemini(b, "gemini-3.8-flash")];
     }));
     assert!(rejected(&|b| {
-        let mut sol = b.features.ad_detection.qualified_models[1].clone();
-        sol.model_id = "gpt-6.1-sol-mini".to_string();
         b.features.ad_detection.qualified_models.truncate(1);
-        b.features.ad_detection.additional_models = vec![sol];
     }));
     assert!(rejected(&|b| {
         b.features.chapters_summary.allowed_models[0].model_id = "gemini-other".to_string();
@@ -776,18 +767,18 @@ fn a_policy_signature_names_and_verifies_only_its_own_bundle() {
         Err("signature does not name its bundle".to_string())
     );
     let mut wrong_version = good_signature;
-    wrong_version.bundle_version = Some(7);
+    wrong_version.bundle_version = next_signature.bundle_version;
     assert!(verify_policy_bytes(&good.bundle, &wrong_version, &public, TEST_KEY_ID).is_err());
 
     // The checked-in production envelope names its version and digest.
-    let production = checked_in_signature(CURRENT_VERSION);
-    assert_eq!(production.bundle_version, Some(CURRENT_VERSION));
-    assert_eq!(production.sha256.as_deref(), Some(baked_digest().as_str()));
+    let production = checked_in_signature(SIGNED_VERSION);
+    assert_eq!(production.bundle_version, Some(SIGNED_VERSION));
+    assert_eq!(production.sha256.as_deref(), Some(signed_digest().as_str()));
 }
 
-fn baked_digest() -> String {
+fn signed_digest() -> String {
     use sha2::{Digest, Sha256};
-    hex::encode(Sha256::digest(checked_in(CURRENT_VERSION)))
+    hex::encode(Sha256::digest(checked_in(SIGNED_VERSION)))
 }
 
 #[derive(serde::Deserialize)]

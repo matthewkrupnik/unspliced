@@ -154,6 +154,7 @@ final class OpenCastAppRuntime {
                 adFreePassPresentationOverride: launchConfiguration.adFreePassPresentationOverride,
                 adFreePassQueueOverride: launchConfiguration.adFreePassQueueOverride,
                 uiTestSeededChapters: launchConfiguration.seedsChapters ? OpenCastUITestSeedData.seededChapters : nil,
+                resumeWidgetPublisher: launchConfiguration.usesInMemoryStore ? nil : .shared,
                 legacyLocalPlaylists: stores.legacyLocalPlaylists
             )
         } catch {

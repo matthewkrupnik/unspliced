@@ -83,6 +83,15 @@ trial proxy embeds at build time. `tests/analysis_policy.rs` fails if a schema
 bound and a worker constant part ways, or if a checked-in bundle, the app's
 baked copy or the test fixtures differ from what the generator produces.
 
+In v8 (this fork's own bundle; upstream's v5 to v7 are not carried), OpenAI
+defaults to GPT-6.1 Terra at high effort for ad detection and medium for
+Chapters & Summary, with the usual escalation for long transcripts and
+retries. Google keeps Gemini 3.8 Flash. `ADDITIONAL_MODELS` in
+`src/analysis_policy.rs` keeps Hydrogen and Sol available at medium for both
+features. The model cards quote ad detection costs per episode. v8 has no
+`.sig`: the pinned key is upstream's, and the fork's app reads only its baked
+copy. Publishing it from a gateway needs a key of the fork's own.
+
 `generate_policy` builds the bundle from the analysis workers' own constants,
 prompt file and schemas (host-only path dependencies on `AdAnalysisWorker` and
 `TranscriptAnalysisWorker`); the provider wire facts, key pages, trial block

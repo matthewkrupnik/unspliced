@@ -5,7 +5,7 @@ import OpenCastAnalysisProviders
 let usage = """
 usage: OpenCastAnalysisReplay <command> [options]
 
-  render   --feature ads|chapters --fixture REQUEST.json [--thinking LEVEL]
+  render   --feature ads|chapters --fixture REQUEST.json [--model ID] [--thinking LEVEL]
            The canonical payload of every window (ads) or the prepared
            request and both attempt payloads (chapters).
   validate --feature ads|chapters --request REQUEST.json --response REPLY
@@ -54,6 +54,7 @@ usage: OpenCastAnalysisReplay <command> [options]
            redact). Prints no key, fragment or artifact text.
 
   --policy reference selects the built-in policy (the default and only one).
+  Ads use the named model's baked effort unless --thinking overrides it.
   --thinking none omits the thinking level (ads).
 """
 
@@ -94,7 +95,7 @@ struct Arguments {
     }
 
     var canonicalThinking: String? {
-        guard let value = options["thinking"] else { return AnalysisModelEntry.serviceAdDetection.thinking }
+        let value = adPolicy.model.thinking
         return value == "none" || value == "null" ? nil : value
     }
 
@@ -102,9 +103,11 @@ struct Arguments {
         let service = AdDetectionAnalysisPolicy.service
         var settings = service.settings
         if let inFlight = options["in-flight"].flatMap(Int.init) { settings.window.maxInFlight = inFlight }
-        var model = service.model
-        if let id = options["model"] { model.modelID = id }
-        if let thinking = canonicalThinking { model.thinking = thinking }
+        let id = options["model"] ?? service.model.modelID
+        let entries = settings.qualifiedModels + settings.additionalModels
+        var model = entries.first { $0.modelID == id } ?? service.model
+        model.modelID = id
+        if let level = options["thinking"] { model.thinking = level }
         return service.with(settings: settings, model: model)
     }
 
