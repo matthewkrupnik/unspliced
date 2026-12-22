@@ -250,7 +250,8 @@ nonisolated enum LocalCacheSQLite {
     ) -> LocalLibraryCacheStoreError {
         LocalLibraryCacheStoreError(
             operation: operation,
-            message: String(cString: sqlite3_errmsg(db))
+            message: String(cString: sqlite3_errmsg(db)),
+            resultCode: sqlite3_errcode(db)
         )
     }
 }

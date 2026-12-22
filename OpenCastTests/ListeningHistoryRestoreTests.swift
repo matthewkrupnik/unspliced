@@ -98,6 +98,8 @@ struct ListeningHistoryRestoreTests {
             allowsAutomaticFeedRefresh: false
         )
         await appModel.ensureCoreStoresLoaded(modelContext: context)
+        // Automatic cleanup waits for the restore, as at launch.
+        appModel.restorePlaybackSurfaceIfNeeded(modelContext: context)
         return (appModel, context)
     }
 

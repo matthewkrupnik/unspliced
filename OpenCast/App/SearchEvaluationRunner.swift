@@ -450,7 +450,7 @@ nonisolated struct SearchEvaluationRunner: Sendable {
         )
         static let fts = Configuration(
             engine: "sqlite-fts5-fielded-transcript-compressed-v15",
-            tokenizer: "unicode61 remove_diacritics 2; on-demand conditional prefix; contentless column-detail; zlib derived evidence and spelling manifests",
+            tokenizer: "\(SQLiteEpisodeSearchIndex.tokenizer) over canonical text; on-demand conditional prefix; contentless column-detail; zlib derived evidence and spelling manifests",
             fieldWeights: [12, 8, 3, 1.5],
             channels: [
                 "exact",

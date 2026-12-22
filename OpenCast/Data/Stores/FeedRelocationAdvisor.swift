@@ -37,6 +37,30 @@ struct FeedRelocationAdvisor {
         return divergence.count >= Self.redirectDivergenceThreshold ? .suggest(finalURL) : .none
     }
 
+    /// True when `newFeedURL` is the https feed's own address over http. Following it would only
+    /// bounce, since the https upgrade probe brings the subscription straight back.
+    static func isHTTPSDowngrade(from feedURLString: String, to newFeedURL: URL) -> Bool {
+        guard let feedURL = URL(string: feedURLString),
+              feedURL.scheme?.lowercased() == "https",
+              newFeedURL.scheme?.lowercased() == "http"
+        else {
+            return false
+        }
+        // `URLCanonicalizer` keeps explicit default ports, which name the same address here.
+        func canonicalHTTPSString(_ url: URL, defaultPort: Int) -> String? {
+            var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            components?.scheme = "https"
+            if components?.port == defaultPort {
+                components?.port = nil
+            }
+            return components?.url.map(URLCanonicalizer.canonicalString(for:))
+        }
+        guard let feedAddress = canonicalHTTPSString(feedURL, defaultPort: 443) else {
+            return false
+        }
+        return canonicalHTTPSString(newFeedURL, defaultPort: 80) == feedAddress
+    }
+
     /// Test-and-mark: true exactly once per feed per launch.
     mutating func shouldProbeHTTPSUpgrade(_ feedURLString: String) -> Bool {
         httpsUpgradeProbedFeedURLs.insert(feedURLString).inserted

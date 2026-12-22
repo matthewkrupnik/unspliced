@@ -73,4 +73,26 @@ struct FeedRelocationAdvisorTests {
         #expect(!repeatProbe)
         #expect(otherFeedProbe)
     }
+
+    @Test(
+        "Only the feed's own address over http counts as an https downgrade",
+        arguments: [
+            ("https://example.com/feed.xml", "http://example.com/feed.xml", true),
+            ("https://example.com/feed.xml", "HTTP://Example.COM/feed.xml/", true),
+            ("https://example.com/feed.xml", "http://example.com:80/feed.xml", true),
+            ("https://example.com:443/feed.xml", "http://example.com/feed.xml", true),
+            ("https://example.com/feed.xml?a=1&b=2", "http://example.com/feed.xml?b=2&a=1", true),
+            ("https://example.com/feed.xml", "http://example.com:8080/feed.xml", false),
+            ("https://example.com/feed.xml", "http://www.example.com/feed.xml", false),
+            ("https://example.com/feed.xml", "http://example.com/other.xml", false),
+            ("https://example.com/feed.xml", "https://example.com/feed.xml", false),
+            ("http://example.com/feed.xml", "https://example.com/feed.xml", false),
+            ("http://example.com/feed.xml", "http://example.com/feed.xml", false)
+        ]
+    )
+    func httpsDowngradeDetection(feedURLString: String, newFeedURLString: String, expected: Bool) throws {
+        let newFeedURL = try #require(URL(string: newFeedURLString))
+
+        #expect(FeedRelocationAdvisor.isHTTPSDowngrade(from: feedURLString, to: newFeedURL) == expected)
+    }
 }

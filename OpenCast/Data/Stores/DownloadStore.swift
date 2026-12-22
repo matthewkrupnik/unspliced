@@ -36,6 +36,8 @@ final class DownloadStore {
     @ObservationIgnored private var downloadTaskTokens: [String: String] = [:]
     @ObservationIgnored private var progressCheckpoints: [String: DownloadProgressCheckpoint] = [:]
     @ObservationIgnored private var pauseRequestedEpisodeIDs: Set<String> = []
+    // Downloads whose bytes are all in and only await their hash: too late to pause.
+    @ObservationIgnored private var finishingDownloadTokens: Set<String> = []
     @ObservationIgnored private var responseMetadataByToken: [String: EpisodeDownloadResponseMetadata] = [:]
     @ObservationIgnored private let stateChanges = StoreChangeNotifier()
     @ObservationIgnored var onEpisodeStateChanged: (@MainActor (String) -> Void)?
@@ -290,7 +292,9 @@ final class DownloadStore {
 
     func pauseDownload(episodeID: String, modelContext: ModelContext) {
         guard record(for: episodeID)?.state == .downloading,
-              let task = downloadTasks[episodeID]
+              let task = downloadTasks[episodeID],
+              let token = downloadTaskTokens[episodeID],
+              !finishingDownloadTokens.contains(token)
         else {
             return
         }
@@ -459,15 +463,24 @@ final class DownloadStore {
             cleanupError = cleanupError ?? error
         }
 
+        var localRelativePath: String?
         do {
             if let record = try fetchRecords(modelContext: modelContext).first(where: { $0.episodeID == episodeID }),
                record.state == .downloading || record.state == .paused {
+                localRelativePath = record.localRelativePath
                 modelContext.delete(record)
             }
             try commit(episodeID: episodeID, modelContext: modelContext)
         } catch {
             recordFailure(error, episodeID: episodeID)
             return
+        }
+
+        // A download cancelled while it is hashed has already moved into place.
+        do {
+            try fileStore.removeFile(relativePath: localRelativePath)
+        } catch {
+            cleanupError = cleanupError ?? error
         }
 
         if let cleanupError {
@@ -918,6 +931,7 @@ final class DownloadStore {
         modelContext: ModelContext
     ) async {
         defer {
+            finishingDownloadTokens.remove(token)
             responseMetadataByToken[token] = nil
             withCurrentToken(episodeID, token) {
                 downloadTasks[episodeID] = nil
@@ -954,6 +968,7 @@ final class DownloadStore {
                 try? fileStore.removeItemIfPresent(at: temporaryURL)
                 return
             }
+            finishingDownloadTokens.insert(token)
 
             let completedRelativePath = try settleCompletedRelativePath(
                 episodeID: episodeID,
@@ -1101,8 +1116,9 @@ final class DownloadStore {
                record.state == .downloading,
                let bytesExpected = record.bytesExpected ?? knownBytesExpected,
                bytesExpected > 0 {
-                let temporaryFileSize = try fileStore.fileSize(at: temporaryURL)
-                if temporaryFileSize == bytesExpected,
+                // A background download has no temporary file until it finishes.
+                if let temporaryFileSize = try fileSizeIfPresent(at: temporaryURL),
+                   temporaryFileSize == bytesExpected,
                    let relativePath = record.localRelativePath {
                     let completedRelativePath = try settleCompletedRelativePath(
                         episodeID: episodeID,

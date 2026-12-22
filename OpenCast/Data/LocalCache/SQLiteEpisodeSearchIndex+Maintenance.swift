@@ -83,13 +83,19 @@ nonisolated extension SQLiteEpisodeSearchIndex {
 
             // The spelling table stores only term membership, so show notes equal to the summary
             // add nothing.
+            let summaryCanonical = SearchTextNormalization.canonicalSearchText(
+                document.summary
+            )
+            let showNotesCanonical = document.showNotes == document.summary
+                ? summaryCanonical
+                : SearchTextNormalization.canonicalSearchText(document.showNotes)
             var spellingFields: [(String, EpisodeSearchVocabularyField)] = [
-                (document.title, .title),
-                (document.podcastTitle, .podcastTitle),
-                (document.summary, .body),
+                (document.titleCanonical, .title),
+                (document.podcastTitleCanonical, .podcastTitle),
+                (summaryCanonical, .body),
             ]
             if document.showNotes != document.summary {
-                spellingFields.append((document.showNotes, .body))
+                spellingFields.append((showNotesCanonical, .body))
             }
             let contributions = EpisodeSearchSpelling.contributions(spellingFields)
             let documentNewTerms = Set(contributions.map(\.term))
@@ -113,28 +119,28 @@ nonisolated extension SQLiteEpisodeSearchIndex {
                 operation: operation
             )
             try bind(
-                document.title,
+                document.titleCanonical,
                 at: 2,
                 statement: insert,
                 db: db,
                 operation: operation
             )
             try bind(
-                document.podcastTitle,
+                document.podcastTitleCanonical,
                 at: 3,
                 statement: insert,
                 db: db,
                 operation: operation
             )
             try bind(
-                document.summary,
+                summaryCanonical,
                 at: 4,
                 statement: insert,
                 db: db,
                 operation: operation
             )
             try bind(
-                document.showNotes,
+                showNotesCanonical,
                 at: 5,
                 statement: insert,
                 db: db,
@@ -252,8 +258,11 @@ nonisolated extension SQLiteEpisodeSearchIndex {
             )
         }
 
+        let canonicalTexts = segments.map {
+            SearchTextNormalization.canonicalSearchText($0.text)
+        }
         let contributions = EpisodeSearchSpelling.contributions(
-            segments.map { ($0.text, .transcript) }
+            canonicalTexts.map { ($0, .transcript) }
         )
         let segmentInsert = try prepare(
             """
@@ -279,7 +288,7 @@ nonisolated extension SQLiteEpisodeSearchIndex {
         defer {
             sqlite3_finalize(searchInsert)
         }
-        for segment in segments {
+        for (segment, canonicalText) in zip(segments, canonicalTexts) {
             try bind(
                 segment.segmentID,
                 at: 1,
@@ -341,7 +350,7 @@ nonisolated extension SQLiteEpisodeSearchIndex {
                 operation: operation
             )
             try bind(
-                segment.text,
+                canonicalText,
                 at: 2,
                 statement: searchInsert,
                 db: db,

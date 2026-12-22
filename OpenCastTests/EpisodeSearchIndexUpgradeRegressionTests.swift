@@ -224,7 +224,203 @@ struct EpisodeSearchIndexUpgradeRegressionTests {
         )
     }
 
+    /// Each word sits only in show notes, which the visible-title supplement never scans, so a
+    /// hit proves the FTS table matched it.
+    private static let multilingualWords: [(word: String, prefix: String)] = [
+        ("समाचार", "समाच"),
+        ("সংবাদপত্র", "সংবাদ"),
+        ("செய்திகள்", "செய்தி"),
+        ("ภาษาไทย", "ภาษา"),
+        ("שָׁלוֹם", "שָׁלוֹ"),
+        ("مُحَمَّد", "مُحَمَّ"),
+        ("می\u{200C}خواهم", "می\u{200C}خواه"),
+        ("Cafe\u{301}s", "café"),
+        ("Işıklar", "ışık"),
+        ("中文播客", "中文播"),
+        ("プログラミング", "プログ"),
+        ("▶\u{FE0F}Heliograph", "heliog"),
+    ]
+
+    @Test("Words in every script match whole and by prefix, and leave the index ready")
+    func multilingualWordsMatchWholeAndByPrefix() async throws {
+        let store = SQLiteLocalLibraryCacheStore(databaseURL: nil)
+        try await seedMultilingualCorpus(in: store)
+        try await store.prepareEpisodeSearchIndex()
+
+        for (index, entry) in Self.multilingualWords.enumerated() {
+            for query in [entry.word, entry.prefix] {
+                let hits = try await store.searchEpisodes(fullTextRequest(query))
+                #expect(hits.map(\.episodeID) == ["word-\(index)"], "\(query)")
+                #expect(hits.first?.snippet?.contains(entry.word) == true, "\(query)")
+            }
+        }
+        #expect(try await store.episodeSearchIndexStateDescription() == "ready")
+    }
+
+    @Test("Transcripts match words with combining marks")
+    func transcriptsMatchCombiningMarkWords() async throws {
+        let store = SQLiteLocalLibraryCacheStore(databaseURL: nil)
+        try await seedCorpus(in: store)
+        try await store.prepareEpisodeSearchIndex()
+        try await store.replaceEpisodeTranscriptSearchDocument(
+            EpisodeSearchTranscriptDocument(
+                episodeID: "upgrade-7",
+                podcastID: Self.feedURL,
+                version: "1",
+                segments: [
+                    EpisodeSearchTranscriptSegment(
+                        segmentID: "1",
+                        startSeconds: 4,
+                        endSeconds: 9,
+                        text: "आज के समाचार सुनिए"
+                    )
+                ]
+            )
+        )
+
+        for query in ["समाचार", "समाच"] {
+            let hits = try await store.searchEpisodes(fullTextRequest(query))
+            #expect(hits.map(\.episodeID) == ["upgrade-7"])
+            #expect(hits.first?.transcriptStartTime == 4)
+        }
+    }
+
+    @Test("An installed schema-6 index rebuilds with the combining-mark tokenizer")
+    func installedSchema6IndexRebuildsWithCurrentTokenizer() async throws {
+        let databaseURL = try makeDatabaseURL()
+        defer { try? FileManager.default.removeItem(at: databaseURL.deletingLastPathComponent()) }
+        let installedStore = SQLiteLocalLibraryCacheStore(databaseURL: databaseURL)
+        try await seedMultilingualCorpus(in: installedStore)
+        try await installedStore.prepareEpisodeSearchIndex()
+        try execRawSQL(
+            Self.recreateSchema6FTSTableSQL + """
+
+            PRAGMA user_version = 6;
+            UPDATE local_cache_meta
+            SET value = '12'
+            WHERE key = 'episode_search_content_version';
+            """,
+            databaseURL: databaseURL
+        )
+
+        let upgradeStore = SQLiteLocalLibraryCacheStore(databaseURL: databaseURL)
+        #expect(
+            try await upgradeStore.episodeSearchIndexStateDescription()
+                == "needsRebuild"
+        )
+        #expect(try await upgradeStore.currentSchemaVersion()
+                == SQLiteEpisodeSearchIndex.schemaVersion)
+        try await upgradeStore.prepareEpisodeSearchIndex()
+
+        for query in ["समाचार", "heliograph"] {
+            let hits = try await upgradeStore.searchEpisodes(fullTextRequest(query))
+            #expect(hits.count == 1, "\(query)")
+        }
+    }
+
+    @Test("A rejected match expression fails that search without condemning the index")
+    func rejectedMatchExpressionKeepsIndexReady() async throws {
+        let store = SQLiteLocalLibraryCacheStore(databaseURL: nil)
+        try await seedMultilingualCorpus(in: store)
+        try await store.prepareEpisodeSearchIndex()
+        // The schema-6 tokenizer splits the word, so FTS5 refuses the literal as a phrase.
+        let sql = Self.recreateSchema6FTSTableSQL
+        try await store.inspectConnectionForTesting { db in
+            try LocalCacheSQLite.execute(sql, operation: "test exec", db: db)
+        }
+
+        await #expect(throws: LocalLibraryCacheStoreError.self) {
+            _ = try await store.searchEpisodes(fullTextRequest("समाचार"))
+        }
+        #expect(try await store.episodeSearchIndexStateDescription() == "ready")
+        #expect(try await store.searchEpisodes(fullTextRequest("heliograph")).isEmpty)
+    }
+
+    @Test(
+        "A search that finds a table missing still marks the index for rebuild",
+        arguments: ["episode_search_fts", "episode_search_evidence"]
+    )
+    func missingTableMarksIndexForRebuild(table: String) async throws {
+        let store = SQLiteLocalLibraryCacheStore(databaseURL: nil)
+        try await seedMultilingualCorpus(in: store)
+        try await store.prepareEpisodeSearchIndex()
+        try await store.inspectConnectionForTesting { db in
+            try LocalCacheSQLite.execute("DROP TABLE \(table)", operation: "test exec", db: db)
+        }
+
+        await #expect(throws: LocalLibraryCacheStoreError.self) {
+            _ = try await store.searchEpisodes(fullTextRequest("heliograph"))
+        }
+        #expect(
+            try await store.episodeSearchIndexStateDescription()
+                == "needsRebuild"
+        )
+    }
+
+    @Test("FTS5 corruption is not taken for a rejected match expression")
+    func corruptionIsNotARejectedMatchExpression() {
+        // The message FTS5 reports when an index block is missing.
+        let corruption = LocalLibraryCacheStoreError(
+            operation: "episode search query",
+            message: "fts5: corruption found reading blob 10 from table \"episode_search_fts\"",
+            resultCode: SQLITE_CORRUPT
+        )
+        #expect(!SQLiteEpisodeSearchIndex.isRejectedMatchExpression(corruption))
+    }
+
     // MARK: - Fixtures
+
+    private static let recreateSchema6FTSTableSQL = """
+    DROP TABLE episode_search_fts;
+    CREATE VIRTUAL TABLE episode_search_fts USING fts5(
+      title, podcast_title, summary, show_notes,
+      content = '', contentless_delete = 1,
+      tokenize = 'unicode61 remove_diacritics 2', detail = column
+    );
+    """
+
+    private func fullTextRequest(_ query: String) -> EpisodeSearchIndexRequest {
+        EpisodeSearchIndexRequest(
+            query: query,
+            mode: .fullText,
+            activePodcastIDs: [Self.feedURL]
+        )
+    }
+
+    private func seedMultilingualCorpus(in store: SQLiteLocalLibraryCacheStore) async throws {
+        let feedURL = try #require(URL(string: Self.feedURL))
+        let episodes = Self.multilingualWords.enumerated().map { index, entry in
+            Episode(
+                id: EpisodeID(rawValue: "word-\(index)"),
+                podcastID: PodcastID(rawValue: Self.feedURL),
+                podcastTitle: "Upgrade Show",
+                title: "Routine Episode \(index)",
+                summary: nil,
+                showNotesHTML: "<p>Notes \(entry.word) end</p>",
+                publishedAt: Date(timeIntervalSince1970: 1_700_000_000 + Double(index)),
+                duration: 120,
+                audioURL: URL(string: "https://example.com/word-\(index).mp3"),
+                artworkURL: nil,
+                guid: "word-\(index)"
+            )
+        }
+        try await store.upsertCache(
+            from: FeedSnapshot(
+                podcast: Podcast(
+                    id: PodcastID(rawValue: Self.feedURL),
+                    feedURL: feedURL,
+                    title: "Upgrade Show",
+                    author: nil,
+                    summary: nil,
+                    websiteURL: nil,
+                    artworkURL: nil
+                ),
+                episodes: episodes,
+                fetchedAt: .now
+            ),
+            refreshedAt: Date(timeIntervalSince1970: 1_700_001_000)
+        )
+    }
 
     private func downgradeToInstalledSchema5(
         contentVersion: String,

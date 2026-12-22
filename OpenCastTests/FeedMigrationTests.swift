@@ -227,6 +227,62 @@ struct FeedMigrationTests {
         #expect(progress.map(\.episodeID) == [httpsSnapshot.episodes[0].id.rawValue])
     }
 
+    @Test("An https feed declaring its own http address stays on https")
+    func httpsFeedIgnoresDeclaredHTTPDowngrade() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let httpFeedURL = "http://example.com/show.xml"
+        let httpsFeedURL = "https://example.com/show.xml"
+        let declaredURL = URL(string: httpFeedURL)
+        let service = OutcomeStubFeedService(outcomes: [
+            httpsFeedURL: [
+                FeedFetchOutcome(snapshot: makeSnapshot(feedURL: httpsFeedURL, title: "Show", newFeedURL: declaredURL))
+            ],
+            httpFeedURL: [
+                FeedFetchOutcome(snapshot: makeSnapshot(feedURL: httpFeedURL, title: "Show", newFeedURL: declaredURL))
+            ]
+        ])
+        let store = LibraryStore(feedService: service, localCache: SQLiteLocalLibraryCacheStore.inMemory())
+        try await store.subscribe(to: httpsFeedURL, modelContext: context)
+
+        await store.refresh(feedURL: httpsFeedURL, modelContext: context)
+
+        #expect(try context.fetch(FetchDescriptor<SubscriptionRecord>()).map(\.feedURL) == [httpsFeedURL])
+        #expect(try context.fetch(FetchDescriptor<SyncTombstoneRecord>()).isEmpty)
+    }
+
+    /// The target shares no episode with the old feed, so the https probe alone would refuse it.
+    @Test(
+        "A declared https upgrade or a genuinely different http address still migrates",
+        arguments: [
+            ("http://example.com/show.xml", "https://example.com/show.xml"),
+            ("https://example.com/show.xml", "http://example.com/moved.xml")
+        ]
+    )
+    func declaredMoveAcrossSchemesStillMigrates(from oldURL: String, to newURL: String) async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let target = makeSnapshot(
+            feedURL: newURL,
+            title: "Show",
+            guid: "other-guid",
+            audioPath: "other.mp3",
+            episodeTitle: "Other"
+        )
+        let service = OutcomeStubFeedService(outcomes: [
+            oldURL: [
+                FeedFetchOutcome(snapshot: makeSnapshot(feedURL: oldURL, title: "Show", newFeedURL: URL(string: newURL)))
+            ],
+            newURL: [FeedFetchOutcome(snapshot: target)]
+        ])
+        let store = LibraryStore(feedService: service, localCache: SQLiteLocalLibraryCacheStore.inMemory())
+        try await store.subscribe(to: oldURL, modelContext: context)
+
+        await store.refresh(feedURL: oldURL, modelContext: context)
+
+        #expect(try context.fetch(FetchDescriptor<SubscriptionRecord>()).map(\.feedURL) == [newURL])
+    }
+
     @Test("A not-modified outcome records success and leaves the cache untouched")
     func notModifiedOutcomeRecordsSuccessAndLeavesCacheUntouched() async throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)
@@ -288,7 +344,8 @@ struct FeedMigrationTests {
         title: String,
         guid: String = "shared-guid",
         audioPath: String = "episode.mp3",
-        episodeTitle: String = "Episode One"
+        episodeTitle: String = "Episode One",
+        newFeedURL: URL? = nil
     ) -> FeedSnapshot {
         let url = URL(string: feedURL)!
         let audioURL = URL(string: "https://audio.example.com/\(audioPath)")!
@@ -315,7 +372,8 @@ struct FeedMigrationTests {
                     audioURL: audioURL,
                     guid: guid
                 )
-            ]
+            ],
+            newFeedURL: newFeedURL
         )
     }
 }

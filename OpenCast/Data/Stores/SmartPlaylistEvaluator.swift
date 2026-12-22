@@ -128,6 +128,23 @@ enum SmartPlaylistEvaluator {
         })
     }
 
+    /// The IDs in `episodeIDs` that a saved order can drop for every device:
+    /// finished episodes under a rule that lists no finished ones. Played
+    /// state syncs; a missing episode or download may be missing only here,
+    /// and no other clause rules an episode out for good.
+    static func finishedEpisodeIDs(
+        _ episodeIDs: [String],
+        rule: PlaylistRule,
+        library: LibraryStore
+    ) -> Set<String> {
+        guard rule.status == .unplayed || rule.status == .inProgress else {
+            return []
+        }
+        return Set(episodeIDs.filter { episodeID in
+            library.episode(with: episodeID).map { library.progressSummary(for: $0).isCompleted } ?? false
+        })
+    }
+
     /// The rule's clauses for one episode, its shows first. The reference
     /// date is read only by an age clause.
     private static func matcher(

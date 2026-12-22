@@ -1075,6 +1075,7 @@ nonisolated extension SQLiteEpisodeSearchIndex {
         return 0.2 / (1 + age / fiveYears)
     }
 
+    /// Prefixes compare bytes, as FTS5 does: a half-typed word can end inside a character cluster.
     private static func fieldMatches(
         _ text: String,
         terms: [String]
@@ -1086,7 +1087,7 @@ nonisolated extension SQLiteEpisodeSearchIndex {
         return fieldTokens.contains { fieldToken in
             terms.contains { term in
                 fieldToken == term
-                    || (term.count >= 2 && fieldToken.hasPrefix(term))
+                    || (term.count >= 2 && fieldToken.utf8.starts(with: term.utf8))
             }
         }
     }
@@ -1103,7 +1104,7 @@ nonisolated extension SQLiteEpisodeSearchIndex {
         return canonicalText.split(separator: " ").contains { fieldToken in
             terms.contains { term in
                 fieldToken == term
-                    || (term.count >= 2 && fieldToken.hasPrefix(term))
+                    || (term.count >= 2 && fieldToken.utf8.starts(with: term.utf8))
             }
         }
     }

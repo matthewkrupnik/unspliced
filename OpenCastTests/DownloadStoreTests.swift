@@ -868,6 +868,141 @@ struct DownloadStoreTests {
         ))
     }
 
+    @Test("Pausing a download that reports progress but has no file until it finishes pauses at zero, and resume starts over")
+    func pausingWithProgressButNoTemporaryFilePausesAtZero() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let fileStore = EpisodeDownloadFileStore(baseDirectory: try makeTemporaryDirectory())
+        let downloader = SilentThenCompletingEpisodeAudioDownloader(progressBeforeHanging: (received: 7, expected: 100))
+        let store = DownloadStore(downloader: downloader, fileStore: fileStore)
+        let episode = makeEpisode(episodeID: "pause-background-style")
+
+        store.startDownload(for: episode, modelContext: context)
+        try #require(await waitUntil { store.byteProgress(for: episode.episodeID)?.bytesReceived == 7 })
+        store.pauseDownload(episodeID: episode.episodeID, modelContext: context)
+        try await store.waitForDownload(episodeID: episode.episodeID)
+
+        let paused = try #require(store.record(for: episode.episodeID))
+        #expect(paused.state == .paused)
+        #expect(paused.bytesReceived == 0)
+        #expect(paused.bytesExpected == 100)
+        #expect(paused.errorMessage == nil)
+        #expect(store.lastErrorMessage == nil)
+
+        store.resumeDownload(episodeID: episode.episodeID, modelContext: context)
+        try await store.waitForDownload(episodeID: episode.episodeID)
+
+        let record = try #require(store.record(for: episode.episodeID))
+        #expect(record.state == .completed)
+        #expect(record.bytesReceived == 6)
+        #expect(record.bytesExpected == 6)
+        #expect(downloader.resumeContexts().count == 2)
+        #expect(downloader.resumeContexts().allSatisfy { $0 == nil })
+    }
+
+    @Test("A pause while the finished file is hashed lets the download complete with its hash")
+    func pauseWhileHashingCompletesDownload() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let fileStore = EpisodeDownloadFileStore(baseDirectory: try makeTemporaryDirectory())
+        let audio = EpisodeDownloadAudioFixtures.taggedMP3
+        let store = DownloadStore(downloader: ChunkedEpisodeAudioDownloader(chunks: [audio]), fileStore: fileStore)
+        let episode = makeEpisode(episodeID: "pause-while-hashing", audioURL: Self.extensionlessAudioURL)
+        var completedEpisodeIDs: [String] = []
+        store.onDownloadCompleted = { record, _ in
+            completedEpisodeIDs.append(record.episodeID)
+        }
+        var didPause = false
+        runWhileHashing(episode.episodeID, in: store, fileStore: fileStore) {
+            store.pauseDownload(episodeID: episode.episodeID, modelContext: context)
+            didPause = true
+        }
+
+        store.startDownload(for: episode, modelContext: context)
+        try await store.waitForDownload(episodeID: episode.episodeID)
+
+        #expect(didPause)
+        let record = try #require(store.record(for: episode.episodeID))
+        let relativePath = try #require(record.localRelativePath)
+        #expect(record.state == .completed)
+        #expect(record.sourceFileSHA256 == OpenCastSHA256.hash(audio))
+        #expect(record.bytesReceived == Int64(audio.count))
+        #expect(record.errorMessage == nil)
+        #expect(try Data(contentsOf: fileStore.fileURL(relativePath: relativePath)) == audio)
+        #expect(completedEpisodeIDs == [episode.episodeID])
+    }
+
+    @Test("A cancel or delete while the finished file is hashed removes the file and the record for good", arguments: [false, true])
+    func removalWhileHashingLeavesNothing(deletes: Bool) async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let fileStore = EpisodeDownloadFileStore(baseDirectory: try makeTemporaryDirectory())
+        let store = DownloadStore(
+            downloader: ChunkedEpisodeAudioDownloader(chunks: [EpisodeDownloadAudioFixtures.taggedMP3]),
+            fileStore: fileStore
+        )
+        let episode = makeEpisode(episodeID: "remove-while-hashing", audioURL: Self.extensionlessAudioURL)
+        var completedEpisodeIDs: [String] = []
+        store.onDownloadCompleted = { record, _ in
+            completedEpisodeIDs.append(record.episodeID)
+        }
+        var didRemove = false
+        runWhileHashing(episode.episodeID, in: store, fileStore: fileStore) {
+            if deletes, let record = store.record(for: episode.episodeID) {
+                store.deleteDownload(record, modelContext: context)
+            } else {
+                store.cancelDownload(episodeID: episode.episodeID, modelContext: context)
+            }
+            didRemove = true
+        }
+
+        store.startDownload(for: episode, modelContext: context)
+        try await store.waitForDownload(episodeID: episode.episodeID)
+        // The removal wakes the waiter; the abandoned task still has to unwind.
+        try await Task.sleep(for: .milliseconds(100))
+
+        #expect(didRemove)
+        #expect(store.record(for: episode.episodeID) == nil)
+        #expect(try context.fetch(FetchDescriptor<EpisodeDownloadRecord>()).isEmpty)
+        #expect(try downloadsDirectoryFileNames(fileStore).isEmpty)
+        #expect(completedEpisodeIDs.isEmpty)
+        #expect(store.lastErrorMessage == nil)
+    }
+
+    @Test("A download restarted while its finished file is hashed completes once, with the new bytes")
+    func replacementWhileHashingCompletesWithNewBytes() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let fileStore = EpisodeDownloadFileStore(baseDirectory: try makeTemporaryDirectory())
+        let first = EpisodeDownloadAudioFixtures.taggedMP3
+        let second = first + Data("second".utf8)
+        let store = DownloadStore(
+            downloader: SequencedEpisodeAudioDownloader(steps: [.complete(first), .complete(second)]),
+            fileStore: fileStore
+        )
+        let episode = makeEpisode(episodeID: "replace-while-hashing", audioURL: Self.extensionlessAudioURL)
+        var completedEpisodeIDs: [String] = []
+        store.onDownloadCompleted = { record, _ in
+            completedEpisodeIDs.append(record.episodeID)
+        }
+        var didReplace = false
+        runWhileHashing(episode.episodeID, in: store, fileStore: fileStore) {
+            store.startDownload(for: episode, modelContext: context)
+            didReplace = true
+        }
+
+        store.startDownload(for: episode, modelContext: context)
+        try await store.waitForDownload(episodeID: episode.episodeID)
+
+        #expect(didReplace)
+        let record = try #require(store.record(for: episode.episodeID))
+        let relativePath = try #require(record.localRelativePath)
+        #expect(record.state == .completed)
+        #expect(record.sourceFileSHA256 == OpenCastSHA256.hash(second))
+        #expect(try Data(contentsOf: fileStore.fileURL(relativePath: relativePath)) == second)
+        #expect(completedEpisodeIDs == [episode.episodeID])
+    }
+
     @Test("Paused downloads survive reload and resume from the on-disk offset")
     func pausedDownloadsSurviveReloadAndResume() async throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)
@@ -1207,6 +1342,7 @@ struct DownloadStoreTests {
         let relativePath = try #require(record.localRelativePath)
         try context.save()
         await downloadStore.load(modelContext: context)
+        appModel.restorePlaybackSurfaceIfNeeded(modelContext: context)
         #expect(library.markEpisodePlayed(episode, modelContext: context))
 
         appModel.sweepPlayedDownloadsIfEnabled(modelContext: context)
@@ -1240,6 +1376,7 @@ struct DownloadStoreTests {
         )
         try context.save()
         await downloadStore.load(modelContext: context)
+        appModel.restorePlaybackSurfaceIfNeeded(modelContext: context)
         #expect(library.markEpisodePlayed(episode, modelContext: context))
         #expect(downloadStore.setAutoDeletesPlayedDownloads(true, modelContext: context))
         try appModel.playDownloadedEpisode(
@@ -1285,6 +1422,7 @@ struct DownloadStoreTests {
         )
         try context.save()
         await downloadStore.load(modelContext: context)
+        appModel.restorePlaybackSurfaceIfNeeded(modelContext: context)
         #expect(library.markEpisodePlayed(queuedEpisode, modelContext: context))
         #expect(downloadStore.setAutoDeletesPlayedDownloads(true, modelContext: context))
 
@@ -1332,6 +1470,7 @@ struct DownloadStoreTests {
         )
         try context.save()
         await downloadStore.load(modelContext: context)
+        appModel.restorePlaybackSurfaceIfNeeded(modelContext: context)
         #expect(library.markEpisodePlayed(episode, modelContext: context))
         #expect(downloadStore.setAutoDeletesPlayedDownloads(true, modelContext: context))
         let localFileURL = try #require(downloadStore.localFileURL(for: record))
@@ -1949,6 +2088,104 @@ struct DownloadStoreTests {
         #expect(fixture.downloads.record(for: episode.episodeID)?.completedAt != nil)
         #expect(await waitUntil { fixture.downloads.record(for: "completion-old") == nil })
         #expect(fixture.episodeIDs(for: episode.podcastID) == ["completion-new"])
+    }
+
+    @Test("A download finished before playback is restored trims only after the restore, and keeps the episode in progress")
+    func completionBeforeRestoreKeepsEpisodeInProgress() async throws {
+        let showA = KeepLimitFixture.showA
+        let feedURL = try #require(URL(string: showA))
+        let podcast = Podcast(id: PodcastID(rawValue: showA), feedURL: feedURL, title: "Show A")
+        let cache = SQLiteLocalLibraryCacheStore.inMemory()
+        try await cache.upsertCache(
+            from: FeedSnapshot(
+                podcast: podcast,
+                episodes: [
+                    Episode(
+                        id: EpisodeID(rawValue: "partway"),
+                        podcastID: podcast.id,
+                        podcastTitle: podcast.title,
+                        title: "Partway",
+                        duration: 3600,
+                        audioURL: URL(string: "https://example.com/partway.mp3"),
+                        guid: "partway"
+                    )
+                ]
+            ),
+            refreshedAt: .now
+        )
+        let fixture = try await KeepLimitFixture.make(
+            downloader: ChunkedEpisodeAudioDownloader(chunks: [Data("fresh".utf8)]),
+            localCache: cache,
+            restoresPlaybackSurface: false
+        )
+        defer { fixture.appModel.playback.unload() }
+        fixture.context.insert(SubscriptionRecord(feedURL: showA, title: "Show A"))
+        fixture.context.insert(LocalPreferenceRecord(key: PlaybackRestorePreferenceStore.episodeIDKey, value: "partway"))
+        try fixture.insert("partway", podcastID: showA, completedDay: 1)
+        try fixture.insert("idle", podcastID: showA, completedDay: 2)
+        try await fixture.reload()
+        _ = await fixture.library.load(modelContext: fixture.context)
+        #expect(fixture.library.updateProgress(
+            episodeID: "partway",
+            podcastID: showA,
+            position: 600,
+            duration: 3600,
+            modelContext: fixture.context
+        ))
+        #expect(fixture.appModel.downloadSettings.setKeepLimitOverride(.one, forPodcastID: showA, modelContext: fixture.context))
+
+        fixture.downloads.startDownload(for: fixture.episode("fresh", podcastID: showA), modelContext: fixture.context)
+        try await fixture.downloads.waitForDownload(episodeID: "fresh")
+        for _ in 0..<10 {
+            await Task.yield()
+        }
+        #expect(fixture.episodeIDs(for: showA) == ["fresh", "idle", "partway"])
+
+        fixture.appModel.restorePlaybackSurfaceIfNeeded(modelContext: fixture.context)
+
+        #expect(fixture.appModel.playback.currentEpisode?.id.rawValue == "partway")
+        #expect(await waitUntil { fixture.downloads.record(for: "idle") == nil })
+        #expect(fixture.episodeIDs(for: showA) == ["fresh", "partway"])
+    }
+
+    @Test("Automatic sweeps and trims wait for the playback restore; a limit set before it applies at the next trim")
+    func automaticCleanupWaitsForPlaybackRestore() async throws {
+        let fixture = try await KeepLimitFixture.make(restoresPlaybackSurface: false)
+        for day in 1...3 {
+            try fixture.insert("wait-\(day)", podcastID: KeepLimitFixture.showA, completedDay: day)
+        }
+        try await fixture.reload()
+        #expect(fixture.library.markEpisodePlayed(
+            fixture.episode("wait-3", podcastID: KeepLimitFixture.showA),
+            modelContext: fixture.context
+        ))
+        #expect(fixture.downloads.setAutoDeletesPlayedDownloads(true, modelContext: fixture.context))
+
+        #expect(fixture.appModel.setKeepLimitOverride(.one, forPodcastID: KeepLimitFixture.showA, modelContext: fixture.context))
+        fixture.appModel.sweepPlayedDownloadsIfEnabled(modelContext: fixture.context)
+        fixture.appModel.trimDownloadsToKeepLimits(modelContext: fixture.context)
+        #expect(fixture.episodeIDs(for: KeepLimitFixture.showA) == ["wait-1", "wait-2", "wait-3"])
+
+        fixture.appModel.restorePlaybackSurfaceIfNeeded(modelContext: fixture.context)
+        fixture.appModel.sweepPlayedDownloadsIfEnabled(modelContext: fixture.context)
+        #expect(fixture.episodeIDs(for: KeepLimitFixture.showA) == ["wait-1", "wait-2"])
+        fixture.appModel.trimDownloadsToKeepLimits(modelContext: fixture.context)
+        #expect(fixture.episodeIDs(for: KeepLimitFixture.showA) == ["wait-2"])
+    }
+
+    @Test("Remove Played works before the playback restore")
+    func removePlayedWorksBeforePlaybackRestore() async throws {
+        let fixture = try await KeepLimitFixture.make(restoresPlaybackSurface: false)
+        try fixture.insert("early-removed", podcastID: KeepLimitFixture.showA, completedDay: 1)
+        try await fixture.reload()
+        #expect(fixture.library.markEpisodePlayed(
+            fixture.episode("early-removed", podcastID: KeepLimitFixture.showA),
+            modelContext: fixture.context
+        ))
+
+        fixture.appModel.deletePlayedDownloads(modelContext: fixture.context)
+
+        #expect(fixture.episodeIDs(for: KeepLimitFixture.showA).isEmpty)
     }
 
     @Test("Load completes a download a background session finished after its process ended")
@@ -2826,6 +3063,31 @@ struct DownloadStoreTests {
 
     private static let extensionlessAudioURL = "https://example.com/get/abc?file=track.mp3"
 
+    /// Runs `action` once the finished file is in place and its hash is being computed. Needs an
+    /// extension-less MP3: settling its name commits just before the move, and the main-actor
+    /// task queued there gets its turn when the hash leaves the main actor.
+    private func runWhileHashing(
+        _ episodeID: String,
+        in store: DownloadStore,
+        fileStore: EpisodeDownloadFileStore,
+        action: @escaping @MainActor () -> Void
+    ) {
+        store.onEpisodeStateChanged = { changedEpisodeID in
+            guard changedEpisodeID == episodeID,
+                  let relativePath = store.record(for: episodeID)?.localRelativePath,
+                  relativePath.hasSuffix(".mp3")
+            else {
+                return
+            }
+            store.onEpisodeStateChanged = nil
+            Task { @MainActor in
+                #expect(store.record(for: episodeID)?.state == .downloading)
+                #expect(fileStore.fileExists(relativePath: relativePath))
+                action()
+            }
+        }
+    }
+
     private func downloadsDirectoryFileNames(_ fileStore: EpisodeDownloadFileStore) throws -> [String] {
         try FileManager.default.contentsOfDirectory(
             at: fileStore.downloadsDirectory,
@@ -3178,11 +3440,17 @@ nonisolated private final class ResumableGatedEpisodeAudioDownloader: EpisodeAud
     }
 }
 
-/// First attempt: parks without a response, a file or a byte until it is
-/// cancelled. Later attempts write the whole body and return.
+/// First attempt: parks without a response or a file until it is cancelled,
+/// after reporting `progressBeforeHanging` if there is any, as a background
+/// session does. Later attempts write the whole body and return.
 nonisolated private final class SilentThenCompletingEpisodeAudioDownloader: EpisodeAudioDownloading, @unchecked Sendable {
     private let lock = NSLock()
+    private let progressBeforeHanging: (received: Int64, expected: Int64)?
     private var recordedResumeContexts: [EpisodeDownloadResumeContext?] = []
+
+    init(progressBeforeHanging: (received: Int64, expected: Int64)? = nil) {
+        self.progressBeforeHanging = progressBeforeHanging
+    }
 
     nonisolated func download(
         from sourceURL: URL,
@@ -3196,6 +3464,9 @@ nonisolated private final class SilentThenCompletingEpisodeAudioDownloader: Epis
             return recordedResumeContexts.count
         }
         if attempt == 1 {
+            if let progressBeforeHanging {
+                await progress(progressBeforeHanging.received, progressBeforeHanging.expected)
+            }
             while true {
                 try Task.checkCancellation()
                 try await Task.sleep(for: .seconds(1))
@@ -3381,7 +3652,9 @@ private final class KeepLimitFixture {
 
     static func make(
         downloader: any EpisodeAudioDownloading = URLSessionEpisodeAudioDownloader(),
-        transcriptions: EpisodeTranscriptionStore = EpisodeTranscriptionStore()
+        transcriptions: EpisodeTranscriptionStore = EpisodeTranscriptionStore(),
+        localCache: any LocalLibraryCacheStore = SQLiteLocalLibraryCacheStore.inMemory(),
+        restoresPlaybackSurface: Bool = true
     ) async throws -> KeepLimitFixture {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)
         let directory = FileManager.default.temporaryDirectory
@@ -3389,7 +3662,7 @@ private final class KeepLimitFixture {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let fileStore = EpisodeDownloadFileStore(baseDirectory: directory)
         let downloads = DownloadStore(downloader: downloader, fileStore: fileStore)
-        let library = LibraryStore(localCache: SQLiteLocalLibraryCacheStore.inMemory())
+        let library = LibraryStore(localCache: localCache)
         // Pass-arming tests need the fake scheduler: the real one traps on a
         // second same-identifier registration in one host process.
         let appModel = OpenCastAppModel(
@@ -3400,8 +3673,13 @@ private final class KeepLimitFixture {
                 scheduler: FakeAdFreePassContinuedTaskScheduler()
             )
         )
+        let context = ModelContext(container)
+        // Automatic cleanup waits for the restore, as at launch.
+        if restoresPlaybackSurface {
+            appModel.restorePlaybackSurfaceIfNeeded(modelContext: context)
+        }
         return KeepLimitFixture(
-            context: ModelContext(container),
+            context: context,
             fileStore: fileStore,
             downloads: downloads,
             library: library,

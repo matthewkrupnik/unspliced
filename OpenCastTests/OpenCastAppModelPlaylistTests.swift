@@ -1284,6 +1284,70 @@ struct OpenCastAppModelPlaylistTests {
         #expect(try playlistSummary(current.playlistID, appModel: appModel) == current)
     }
 
+    @Test("Pruning keeps saved episodes this device lacks or has not downloaded, and still drops finished ones")
+    func pruneKeepsEpisodesUnmatchedOnlyHere() async throws {
+        let fixture = try await makePlayableFixture()
+        let appModel = fixture.appModel
+        let context = fixture.context
+        // "second" is played; "elsewhere" is not in this device's library.
+        let missing = try createSmartPlaylist(
+            PlaylistRule(podcastIDs: [Self.podcastID], status: .unplayed, manualOrder: ["elsewhere"]),
+            name: "Missing",
+            appModel: appModel,
+            context: context
+        )
+        let downloaded = try createSmartPlaylist(
+            PlaylistRule(
+                podcastIDs: [Self.podcastID],
+                status: .unplayed,
+                downloadedOnly: true,
+                manualOrder: ["third", "elsewhere", "second", "first"]
+            ),
+            name: "Downloaded",
+            appModel: appModel,
+            context: context
+        )
+        #expect(appModel.smartPlaylistEvaluation(for: downloaded).count == 0)
+
+        appModel.pruneManualOrder(of: missing.playlistID, modelContext: context)
+        appModel.pruneManualOrder(of: downloaded.playlistID, modelContext: context)
+
+        #expect(try playlistSummary(missing.playlistID, appModel: appModel) == missing)
+        #expect(
+            try playlistSummary(downloaded.playlistID, appModel: appModel).rule?.manualOrder
+                == ["third", "elsewhere", "first"]
+        )
+    }
+
+    @Test("Dragging keeps the places of saved episodes this device cannot list, and drops finished ones")
+    func dragKeepsEpisodesUnmatchedOnlyHere() async throws {
+        let fixture = try await makePlayableFixture()
+        let appModel = fixture.appModel
+        let context = fixture.context
+        let smart = try createSmartPlaylist(
+            PlaylistRule(
+                podcastIDs: [Self.podcastID],
+                status: .unplayed,
+                manualOrder: ["fourth", "elsewhere", "second", "first"]
+            ),
+            appModel: appModel,
+            context: context
+        )
+        #expect(
+            appModel.smartPlaylistEvaluation(for: smart).episodes.map(\.episodeID)
+                == ["fourth", "first", "third", "silent"]
+        )
+
+        #expect(appModel.movePlaylistEpisodes(in: smart, fromOffsets: [0], toOffset: 4, modelContext: context))
+
+        let reordered = try playlistSummary(smart.playlistID, appModel: appModel)
+        #expect(reordered.rule?.manualOrder == ["first", "elsewhere", "third", "silent", "fourth"])
+        #expect(
+            appModel.smartPlaylistEvaluation(for: reordered).episodes.map(\.episodeID)
+                == ["first", "third", "silent", "fourth"]
+        )
+    }
+
     @Test("A feed-address move carries a manual order onto the successor episode without an edit")
     func feedMoveRekeysManualOrder() async throws {
         let fixture = try await makeFeedMoveFixture()

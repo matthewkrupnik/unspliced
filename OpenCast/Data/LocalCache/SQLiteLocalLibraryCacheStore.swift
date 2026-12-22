@@ -461,6 +461,8 @@ actor SQLiteLocalLibraryCacheStore: LocalLibraryCacheStore {
             return try SQLiteEpisodeSearchIndex.search(request, in: db)
         } catch is CancellationError {
             throw CancellationError()
+        } catch where SQLiteEpisodeSearchIndex.isRejectedMatchExpression(error) {
+            throw error
         } catch {
             episodeSearchIndexState = .needsRebuild
             hasValidatedEpisodeSearchIndex = false

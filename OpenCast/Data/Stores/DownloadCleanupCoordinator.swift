@@ -15,6 +15,9 @@ final class DownloadCleanupCoordinator {
     private var deferredPlayedSweepTask: Task<Void, Never>?
     private var deferredTrimTask: Task<Void, Never>?
     private var pendingTrimPodcastIDs: Set<String> = []
+    /// Until the playback surface is restored, `isInUse` can't see the episode the listener is
+    /// partway through or the ad-free queue, so nothing is swept or trimmed.
+    private var allowsAutomaticCleanup = false
 
     init(
         downloads: DownloadStore,
@@ -65,11 +68,18 @@ final class DownloadCleanupCoordinator {
     }
 
     func sweepPlayedDownloadsIfEnabled(modelContext: ModelContext) {
-        guard downloads.autoDeletesPlayedDownloads else {
+        guard allowsAutomaticCleanup, downloads.autoDeletesPlayedDownloads else {
             return
         }
 
         deletePlayedDownloads(modelContext: modelContext)
+    }
+
+    /// Called once the playback surface is restored. Runs the trims finished downloads asked for
+    /// before then; the root view's setup catches up on everything else.
+    func beginAutomaticCleanup(modelContext: ModelContext) {
+        allowsAutomaticCleanup = true
+        schedulePendingTrims(modelContext: modelContext)
     }
 
     /// The sweep's file I/O and saves must not land in the tap-to-audio turn; one main-actor turn
@@ -109,7 +119,9 @@ final class DownloadCleanupCoordinator {
     /// use, or an unplayed episode's transcript audio, is never deleted but
     /// still holds its place, so a show can sit above its limit.
     func trimDownloadsToKeepLimit(forPodcastID podcastID: String, modelContext: ModelContext) {
-        guard let maximumCount = settings.resolvedKeepLimit(forPodcastID: podcastID).maximumCount else {
+        guard allowsAutomaticCleanup,
+              let maximumCount = settings.resolvedKeepLimit(forPodcastID: podcastID).maximumCount
+        else {
             return
         }
 
@@ -139,7 +151,11 @@ final class DownloadCleanupCoordinator {
     /// main-actor turn later, coalescing completions that land in the same turn.
     func deferTrim(forPodcastID podcastID: String, modelContext: ModelContext) {
         pendingTrimPodcastIDs.insert(podcastID)
-        guard deferredTrimTask == nil else {
+        schedulePendingTrims(modelContext: modelContext)
+    }
+
+    private func schedulePendingTrims(modelContext: ModelContext) {
+        guard allowsAutomaticCleanup, !pendingTrimPodcastIDs.isEmpty, deferredTrimTask == nil else {
             return
         }
 

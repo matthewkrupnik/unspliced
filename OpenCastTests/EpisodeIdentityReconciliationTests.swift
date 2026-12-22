@@ -130,6 +130,84 @@ struct EpisodeIdentityReconciliationTests {
         #expect(progress.map(\.episodeID) == [v2.episodes[0].id.rawValue])
     }
 
+    @Test("A bulletin replacing one with the same title inherits nothing from it")
+    func sameTitleBulletinsStaySeparate() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let v1 = makeSnapshot(episodes: [
+            makeEpisode(
+                guid: "bulletin-0900",
+                audio: "https://example.com/audio/0900.mp3",
+                title: "News Bulletin",
+                date: Self.dateOne
+            )
+        ])
+        let v2 = makeSnapshot(episodes: [
+            makeEpisode(
+                guid: "bulletin-1000",
+                audio: "https://example.com/audio/1000.mp3",
+                title: "News Bulletin",
+                date: Self.dateOne.addingTimeInterval(3_600)
+            )
+        ])
+        let store = LibraryStore(
+            feedService: SequencedStubFeedService(snapshots: [Self.feedURL: [v1, v2]]),
+            localCache: SQLiteLocalLibraryCacheStore.inMemory()
+        )
+        try await store.subscribe(to: Self.feedURL, modelContext: context)
+        let oldID = v1.episodes[0].id.rawValue
+        let newID = v2.episodes[0].id.rawValue
+        context.insert(
+            EpisodeProgressRecord(episodeID: oldID, podcastID: Self.feedURL, position: 120, isPlayed: true)
+        )
+        try context.save()
+
+        await store.refresh(feedURL: Self.feedURL, modelContext: context)
+
+        #expect(try context.fetch(FetchDescriptor<EpisodeProgressRecord>()).map(\.episodeID) == [oldID])
+        #expect(try context.fetch(FetchDescriptor<SyncTombstoneRecord>()).isEmpty)
+        #expect(Set(store.episodes.map(\.episodeID)) == Set([oldID, newID]))
+    }
+
+    @Test("The title-only tier rejects any identity both sides carry and disagree on")
+    func titleOnlyTierRejectsConflictingIdentity() {
+        let conflicts: [(departed: EpisodeIdentityReconciler.Candidate, successor: EpisodeIdentityReconciler.Candidate)] = [
+            (makeCandidate("old", date: Self.dateOne), makeCandidate("new", date: Self.dateTwo)),
+            (makeCandidate("old", guid: "a"), makeCandidate("new", guid: "b", date: Self.dateOne)),
+            (
+                makeCandidate("old", audio: "https://example.com/a.mp3"),
+                makeCandidate("new", audio: "https://example.com/b.mp3")
+            )
+        ]
+        for conflict in conflicts {
+            #expect(
+                EpisodeIdentityReconciler.matches(departed: [conflict.departed], successors: [conflict.successor]).isEmpty
+            )
+        }
+    }
+
+    @Test("The title-only tier still pairs a row that gains its GUID, audio and date")
+    func titleOnlyTierPairsRowGainingIdentity() {
+        let matches = EpisodeIdentityReconciler.matches(
+            departed: [makeCandidate("old")],
+            successors: [
+                makeCandidate("new", guid: "a", audio: "https://example.com/a.mp3", date: Self.dateOne)
+            ]
+        )
+
+        #expect(matches == [.init(departedEpisodeID: "old", successorEpisodeID: "new")])
+    }
+
+    @Test("The parser's placeholder title never pairs episodes")
+    func placeholderTitleNeverMatches() {
+        let matches = EpisodeIdentityReconciler.matches(
+            departed: [makeCandidate("old", title: "Untitled Episode")],
+            successors: [makeCandidate("new", title: "Untitled Episode", date: Self.dateOne)]
+        )
+
+        #expect(matches.isEmpty)
+    }
+
     @Test("Ambiguous matches migrate nothing and retain both departed rows")
     func ambiguousMatchesRetainBothRows() async throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)
@@ -252,6 +330,149 @@ struct EpisodeIdentityReconciliationTests {
         let progress = try context.fetch(FetchDescriptor<EpisodeProgressRecord>())
         #expect(progress.map(\.episodeID) == [newID])
         #expect(try context.fetch(FetchDescriptor<SyncTombstoneRecord>()).count == 1)
+    }
+
+    @Test("Progress survives repair when an identity leaves and comes back")
+    func roundTripIdentityKeepsProgressThroughRepair() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let v1 = makeSnapshot(episodes: [
+            makeEpisode(guid: nil, audio: "https://example.com/audio/one.mp3", title: "One", date: Self.dateOne)
+        ])
+        let v2 = makeSnapshot(episodes: [
+            makeEpisode(guid: "guid-one", audio: "https://example.com/audio/one.mp3", title: "One", date: Self.dateOne)
+        ])
+        let store = LibraryStore(
+            feedService: SequencedStubFeedService(snapshots: [Self.feedURL: [v1, v2, v1]]),
+            localCache: SQLiteLocalLibraryCacheStore.inMemory()
+        )
+        try await store.subscribe(to: Self.feedURL, modelContext: context)
+        let originalID = v1.episodes[0].id.rawValue
+        context.insert(EpisodeProgressRecord(episodeID: originalID, podcastID: Self.feedURL, position: 60))
+        try context.save()
+
+        await store.refresh(feedURL: Self.feedURL, modelContext: context)
+        #expect(
+            try context.fetch(FetchDescriptor<EpisodeProgressRecord>()).map(\.episodeID)
+                == [v2.episodes[0].id.rawValue]
+        )
+        await store.refresh(feedURL: Self.feedURL, modelContext: context)
+        let repairResult = try await store.repairSyncDuplicates(modelContext: context)
+
+        #expect(repairResult.tombstonedProgressRecordsDeleted == 0)
+        let progress = try context.fetch(FetchDescriptor<EpisodeProgressRecord>())
+        #expect(progress.map(\.episodeID) == [originalID])
+        #expect(progress.first?.position == 60)
+    }
+
+    @Test("A one-way migration leaves the progress timestamp alone")
+    func oneWayMigrationKeepsProgressTimestamp() throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        context.insert(
+            EpisodeProgressRecord(episodeID: "old", podcastID: Self.feedURL, position: 60, updatedAt: Self.dateOne)
+        )
+
+        try applyMatches([("old", "new")], to: context)
+
+        let progress = try context.fetch(FetchDescriptor<EpisodeProgressRecord>())
+        #expect(progress.map(\.episodeID) == ["new"])
+        #expect(progress.first?.updatedAt == Self.dateOne)
+    }
+
+    @Test("Migrated progress outlives a feed tombstone written under a URL variant")
+    func migratedProgressOutlivesDestinationFeedTombstone() throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        context.insert(
+            SyncTombstoneRecord(
+                scope: .feedProgress,
+                feedURL: "HTTPS://Example.com/reconcile.xml/",
+                deletedAt: Self.dateTwo
+            )
+        )
+        context.insert(
+            EpisodeProgressRecord(episodeID: "old", podcastID: Self.feedURL, position: 60, updatedAt: Self.dateOne)
+        )
+
+        try applyMatches([("old", "new")], to: context)
+        let result = try SyncDuplicateRepairer.repair(modelContext: context, save: { try $0.save() })
+
+        #expect(result.tombstonedProgressRecordsDeleted == 0)
+        #expect(try context.fetch(FetchDescriptor<EpisodeProgressRecord>()).map(\.episodeID) == ["new"])
+    }
+
+    @Test("A tombstoned row at the destination never outranks the migrated one")
+    func tombstonedDestinationRowLosesToMigratedProgress() throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        context.insert(
+            SyncTombstoneRecord(
+                scope: .episodeProgress,
+                feedURL: Self.feedURL,
+                episodeID: "new",
+                deletedAt: Self.dateTwo
+            )
+        )
+        context.insert(
+            EpisodeProgressRecord(episodeID: "old", podcastID: Self.feedURL, position: 60, updatedAt: Self.dateOne)
+        )
+        context.insert(
+            EpisodeProgressRecord(
+                episodeID: "new",
+                podcastID: Self.feedURL,
+                position: 900,
+                isPlayed: true,
+                updatedAt: Self.dateOne.addingTimeInterval(50)
+            )
+        )
+
+        try applyMatches([("old", "new")], to: context)
+        _ = try SyncDuplicateRepairer.repair(modelContext: context, save: { try $0.save() })
+
+        let progress = try context.fetch(FetchDescriptor<EpisodeProgressRecord>())
+        #expect(progress.map(\.episodeID) == ["new"])
+        #expect(progress.first?.position == 60)
+        #expect(progress.first?.isPlayed == false)
+    }
+
+    @Test("Progress returning to an ID tombstoned in the same batch survives repair")
+    func sameBatchRoundTripSurvivesRepair() throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        context.insert(
+            EpisodeProgressRecord(episodeID: "a", podcastID: Self.feedURL, position: 60, updatedAt: Self.dateOne)
+        )
+
+        try applyMatches([("a", "b"), ("b", "a")], to: context)
+        let result = try SyncDuplicateRepairer.repair(modelContext: context, save: { try $0.save() })
+
+        #expect(result.tombstonedProgressRecordsDeleted == 0)
+        #expect(try context.fetch(FetchDescriptor<EpisodeProgressRecord>()).map(\.episodeID) == ["a"])
+    }
+
+    @Test("Clearing progress after an identity comes back still deletes it")
+    func laterUserClearStillDeletesReturnedProgress() throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        context.insert(
+            EpisodeProgressRecord(episodeID: "a", podcastID: Self.feedURL, position: 60, updatedAt: Self.dateOne)
+        )
+        try applyMatches([("a", "b")], to: context)
+        try applyMatches([("b", "a")], to: context)
+
+        context.insert(
+            SyncTombstoneRecord(
+                scope: .episodeProgress,
+                feedURL: Self.feedURL,
+                episodeID: "a",
+                deletedAt: Date.now.addingTimeInterval(60)
+            )
+        )
+        let result = try SyncDuplicateRepairer.repair(modelContext: context, save: { try $0.save() })
+
+        #expect(result.tombstonedProgressRecordsDeleted == 1)
+        #expect(try context.fetch(FetchDescriptor<EpisodeProgressRecord>()).isEmpty)
     }
 
     @Test("The manual merge sweep heals an already-duplicated library")
@@ -470,6 +691,33 @@ struct EpisodeIdentityReconciliationTests {
     }
 
     // MARK: - Helpers
+
+    private func makeCandidate(
+        _ episodeID: String,
+        guid: String? = nil,
+        audio: String? = nil,
+        title: String = "News Bulletin",
+        date: Date? = nil
+    ) -> EpisodeIdentityReconciler.Candidate {
+        EpisodeIdentityReconciler.Candidate(
+            episodeID: episodeID,
+            guid: guid,
+            audioURL: audio,
+            title: title,
+            publishedAt: date
+        )
+    }
+
+    private func applyMatches(_ pairs: [(from: String, to: String)], to context: ModelContext) throws {
+        try context.save()
+        try EpisodeIdentityMigrationApplier.apply(
+            pairs.map { EpisodeIdentityReconciler.Match(departedEpisodeID: $0.from, successorEpisodeID: $0.to) },
+            canonicalFeedURL: Self.feedURL,
+            sidecarMigrators: [],
+            modelContext: context
+        )
+        try context.save()
+    }
 
     private func makeSnapshot(episodes: [Episode]) -> FeedSnapshot {
         FeedSnapshot(

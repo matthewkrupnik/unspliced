@@ -34,9 +34,15 @@ nonisolated struct SQLiteEpisodeSearchDocument: Sendable {
 }
 
 nonisolated enum SQLiteEpisodeSearchIndex {
-    static let schemaVersion = 6
-    static let contentVersion = 12
+    static let schemaVersion = 7
+    static let contentVersion = 13
     static let rebuildBatchSize = 50
+
+    /// Both FTS tables store `SearchTextNormalization.canonicalSearchText`, so a query token is
+    /// always one index token. The categories add combining marks (Mn, Mc), which carry vowels in
+    /// many scripts, and the letter-like symbols (So) that Swift counts as letters.
+    static let tokenizer =
+        "unicode61 remove_diacritics 2 categories 'L* N* Co Mn Mc So'"
 
     static let tableName = "episode_search_fts"
     static let transcriptTableName = "episode_transcript_search_fts"
@@ -93,7 +99,7 @@ nonisolated enum SQLiteEpisodeSearchIndex {
               show_notes,
               content = '',
               contentless_delete = 1,
-              tokenize = 'unicode61 remove_diacritics 2',
+              tokenize = "\(tokenizer)",
               detail = column
             )
             """,
@@ -107,7 +113,7 @@ nonisolated enum SQLiteEpisodeSearchIndex {
               text,
               content = '',
               contentless_delete = 1,
-              tokenize = 'unicode61 remove_diacritics 2',
+              tokenize = "\(tokenizer)",
               detail = column
             )
             """,

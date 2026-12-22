@@ -172,6 +172,18 @@ nonisolated extension SQLiteEpisodeSearchIndex {
         LocalCacheSQLite.error(operation: operation, db: db)
     }
 
+    /// True when FTS5 refused the MATCH expression itself, which says nothing about the index.
+    /// SQLITE_ERROR also covers a missing table or column, but only FTS5's own expression errors
+    /// carry the "fts5: " prefix with it; corruption uses the prefix with SQLITE_CORRUPT. Anything
+    /// else counts as an index failure.
+    static func isRejectedMatchExpression(_ error: any Error) -> Bool {
+        guard let error = error as? LocalLibraryCacheStoreError else {
+            return false
+        }
+        return error.resultCode == SQLITE_ERROR
+            && error.message.hasPrefix("fts5: ")
+    }
+
     static func compressedSearchEvidence(
         summary: String,
         showNotes: String

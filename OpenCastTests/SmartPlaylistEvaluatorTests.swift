@@ -482,6 +482,32 @@ struct SmartPlaylistEvaluatorTests {
         #expect(matching == ["a-new", "b-new"])
     }
 
+    @Test("Finished IDs are the finished episodes under a rule that lists none, whatever its other clauses")
+    func finishedEpisodeIDsIgnoreOtherClauses() async throws {
+        let fixture = try await makeFixture(shows: [Self.alpha, Self.bravo])
+        func finished(_ rule: PlaylistRule) -> Set<String> {
+            SmartPlaylistEvaluator.finishedEpisodeIDs(
+                ["a-new", "a-mid", "a-old", "b-old", "gone"],
+                rule: rule,
+                library: fixture.library
+            )
+        }
+
+        #expect(finished(PlaylistRule(status: .unplayed)) == ["a-old", "b-old"])
+        #expect(finished(PlaylistRule(status: .inProgress)) == ["a-old", "b-old"])
+        #expect(finished(PlaylistRule(status: .all)).isEmpty)
+        #expect(finished(PlaylistRule(status: .played)).isEmpty)
+        // No episode here matches this rule, but only the finished ones are out for good.
+        let narrow = PlaylistRule(
+            podcastIDs: [Self.bravo.feedURL],
+            status: .unplayed,
+            downloadedOnly: true,
+            minimumMinutes: 500,
+            maximumAgeDays: 1
+        )
+        #expect(finished(narrow) == ["a-old", "b-old"])
+    }
+
     @Test("Download records and the reference date are read once, and only by rules that need them")
     func lazyInputs() async throws {
         let fixture = try await makeFixture(shows: [Self.alpha, Self.bravo])

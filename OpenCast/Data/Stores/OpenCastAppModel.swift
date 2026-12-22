@@ -169,10 +169,11 @@ final class OpenCastAppModel {
     @ObservationIgnored private var playbackPerformanceStateTask: Task<Void, Never>?
     @ObservationIgnored private let playbackRestorePreference = PlaybackRestorePreferenceStore()
     @ObservationIgnored private(set) var deferredPlaybackTeardownTask: Task<Void, Never>?
-    /// Set by launch restore, cleared implicitly by drift: the flush guard
-    /// compares against it so a never-played restore never persists its
-    /// smart-resume rewind.
-    @ObservationIgnored private var restoredUnplayedPlayback: (episodeID: String, position: TimeInterval)?
+    /// Where the loaded episode stood when its progress was last saved, or
+    /// where launch restore put it: until playback moves from there, a flush
+    /// has nothing to add, and saving would persist the restore's smart-resume
+    /// rewind or overwrite newer progress synced from another device.
+    @ObservationIgnored private var persistedPlayback: (episodeID: String, position: TimeInterval)?
     @ObservationIgnored private let skipZones: PlaybackSkipZoneCoordinator
     @ObservationIgnored private let chapters: PlaybackChaptersCoordinator
     @ObservationIgnored let downloadCleanup: DownloadCleanupCoordinator
@@ -868,6 +869,7 @@ final class OpenCastAppModel {
         startResumeWidgetPublication()
         restorePreviousPlaybackIfAvailable(modelContext: modelContext)
         restoreAdFreePassQueue(modelContext: modelContext)
+        downloadCleanup.beginAutomaticCleanup(modelContext: modelContext)
     }
 
     /// The playback state the system attributes metrics to. Reported here
@@ -1093,6 +1095,8 @@ final class OpenCastAppModel {
         guard playback.currentEpisode?.id == episode.id else {
             return
         }
+        // A finish always saves, even within a second of the last save.
+        persistedPlayback = nil
         listeningHistory.recordFinish(
             episodeID: episode.id.rawValue,
             duration: sanitizedDuration(playback.duration ?? episode.duration),
@@ -1368,8 +1372,9 @@ final class OpenCastAppModel {
     }
 
     /// Saves the listed episodes, with the dragged rows moved, as the
-    /// playlist's manual order. Saving what is listed drops saved IDs that no
-    /// longer match.
+    /// playlist's manual order. Saved IDs that do not match on this device
+    /// keep their places, since they may match on another; finished ones and
+    /// those past the rule's limit are dropped.
     @discardableResult
     func movePlaylistEpisodes(
         in summary: PlaylistSummary,
@@ -1382,17 +1387,41 @@ final class OpenCastAppModel {
         }
         var episodeIDs = smartPlaylistEvaluation(for: summary).episodes.map(\.episodeID)
         episodeIDs.move(fromOffsets: source, toOffset: destination)
-        rule.manualOrder = episodeIDs
+
+        let savedIDs = rule.manualOrder ?? []
+        let droppedIDs = SmartPlaylistEvaluator.finishedEpisodeIDs(savedIDs, rule: rule, library: library)
+            .union(SmartPlaylistEvaluator.matchingEpisodeIDs(
+                savedIDs,
+                rule: rule,
+                library: library,
+                downloadRecords: downloads.records,
+                now: library.newEpisodeReferenceDate
+            ))
+        let unmatchedIDs = Set(
+            savedIDs.filter { !droppedIDs.contains($0) }
+                .prefix(ManualPlaylistOrder.capacity - episodeIDs.count)
+        )
+        let listedIDs = Set(episodeIDs)
+        var remainingIDs = episodeIDs[...]
+        var manualOrder: [String] = []
+        for savedID in savedIDs {
+            if unmatchedIDs.contains(savedID) {
+                manualOrder.append(savedID)
+            } else if listedIDs.contains(savedID), let listedID = remainingIDs.popFirst() {
+                manualOrder.append(listedID)
+            }
+        }
+        rule.manualOrder = manualOrder + remainingIDs
         return performPlaylistMutation {
             playlists.setRule(rule, for: summary.playlistID, modelContext: modelContext)
         }
     }
 
-    /// Drops saved manual-order IDs whose episodes the rule no longer
-    /// matches, such as finished episodes under an Unplayed rule; an emptied
-    /// order saves as none. Housekeeping: it waits for the rule's inputs to
-    /// load, so a startup library cannot look empty, leaves `updatedAt` alone,
-    /// and reports no error, since the next call retries.
+    /// Drops saved manual-order IDs whose episodes are finished, under a rule
+    /// that lists none; an emptied order saves as none. The order syncs, so
+    /// IDs that fail to match for any other reason stay. Housekeeping: it
+    /// waits for the rule's inputs to load, leaves `updatedAt` alone, and
+    /// reports no error, since the next call retries.
     func pruneManualOrder(of playlistID: String, modelContext: ModelContext) {
         guard let summary = playlist(playlistID),
               var rule = summary.rule,
@@ -1401,17 +1430,11 @@ final class OpenCastAppModel {
         else {
             return
         }
-        let matchingIDs = SmartPlaylistEvaluator.matchingEpisodeIDs(
-            manualOrder,
-            rule: rule,
-            library: library,
-            downloadRecords: downloads.records,
-            now: library.newEpisodeReferenceDate
-        )
-        guard matchingIDs.count < manualOrder.count else {
+        let finishedIDs = SmartPlaylistEvaluator.finishedEpisodeIDs(manualOrder, rule: rule, library: library)
+        guard !finishedIDs.isEmpty else {
             return
         }
-        rule.manualOrder = manualOrder.filter(matchingIDs.contains)
+        rule.manualOrder = manualOrder.filter { !finishedIDs.contains($0) }
         playlists.setRule(rule, for: playlistID, isEdit: false, modelContext: modelContext)
         _ = playlists.consumeLastErrorMessage()
     }
@@ -2533,31 +2556,32 @@ final class OpenCastAppModel {
         guard let episode = playback.currentEpisode else {
             return false
         }
-        // A restored, untouched episode sits at the smart-resume rewind. Persisting it would walk
-        // the synced resume point back on every browse-only open and export to CloudKit each time.
-        if let restored = restoredUnplayedPlayback, restored.episodeID == episode.id.rawValue {
-            if playback.state != .playing, abs(playback.position - restored.position) < 1.0 {
-                return false
-            }
-            restoredUnplayedPlayback = nil
-        }
-
         let duration = sanitizedDuration(playback.duration ?? episode.duration)
         let position = sanitizedPosition(playback.position, duration: duration)
-        listeningHistory.updateSession(
-            episodeID: episode.id.rawValue,
-            position: position,
-            duration: duration,
-            modelContext: modelContext
-        )
-        let didSave = library.updateProgress(
-            episodeID: episode.id.rawValue,
-            podcastID: episode.podcastID.rawValue,
-            position: position,
-            duration: duration,
-            modelContext: modelContext,
-            refreshObservableProgress: refreshObservableProgress
-        )
+        let isUnmoved = playback.state != .playing
+            && persistedPlayback?.episodeID == episode.id.rawValue
+            && persistedPlayback.map { abs(position - $0.position) < 1.0 } == true
+        var didSave = false
+        if !isUnmoved {
+            listeningHistory.updateSession(
+                episodeID: episode.id.rawValue,
+                position: position,
+                duration: duration,
+                modelContext: modelContext
+            )
+            didSave = library.updateProgress(
+                episodeID: episode.id.rawValue,
+                podcastID: episode.podcastID.rawValue,
+                position: position,
+                duration: duration,
+                modelContext: modelContext,
+                refreshObservableProgress: refreshObservableProgress
+            )
+            // An unchanged row also reports no save; a failed save leaves its edit pending.
+            persistedPlayback = didSave || !modelContext.hasChanges
+                ? (episodeID: episode.id.rawValue, position: position)
+                : nil
+        }
         if LibraryStore.isPlayed(position: position, duration: duration) {
             playbackRestorePreference.clear(modelContext: modelContext)
         } else {
@@ -2599,7 +2623,7 @@ final class OpenCastAppModel {
                 startPosition: startPosition,
                 boundaries: boundaries
             )
-            restoredUnplayedPlayback = (episodeID: record.episodeID, position: startPosition)
+            persistedPlayback = (episodeID: record.episodeID, position: startPosition)
             refreshPlaybackSkipZonesForCurrentEpisode()
             currentPlaylistSourceID = storedSourcePlaylistID
             playbackRestorePreference.remember(
@@ -3124,6 +3148,7 @@ final class OpenCastAppModel {
         lastPlaylistError = nil
         lastUnsubscribeErrorMessage = nil
         playbackRestorePreference.resetAfterDataNuke()
+        persistedPlayback = nil
         currentPlaylistSourceID = nil
         library.resetAfterDataNuke()
         // The run journals go before any store reloads: a reload's recovery would otherwise count a
@@ -3224,6 +3249,7 @@ final class OpenCastAppModel {
             startPosition: resolvedStartPosition,
             boundaries: boundaries
         )
+        persistedPlayback = nil
         finishedPlaybackPresentation = nil
         // Assigned only once the load succeeds: the flush above remembered
         // the previous episode's pair, and a failed start keeps it. Reloading

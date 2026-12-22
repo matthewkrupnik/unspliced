@@ -60,19 +60,12 @@ nonisolated enum EpisodeIdentityReconciler {
         var matches: [Match] = []
 
         let tiers: [(Candidate) -> String?] = [
-            { candidate in
-                candidate.guid?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-            },
-            { candidate in
-                candidate.audioURL.map(URLCanonicalizer.canonicalString(forRawString:))
-            },
+            guidKey,
+            audioURLKey,
             { candidate in
                 candidate.publishedAt.map { publishedAt in
                     "\(EpisodeIdentity.normalizedTitle(candidate.title))|\(Int(publishedAt.timeIntervalSince1970))"
                 }
-            },
-            { candidate in
-                EpisodeIdentity.normalizedTitle(candidate.title).nilIfEmpty
             }
         ]
 
@@ -84,15 +77,52 @@ nonisolated enum EpisodeIdentityReconciler {
                 key: tier
             )
         }
+        matchTier(
+            departed: &departedPool,
+            successors: &successorPool,
+            matches: &matches,
+            key: { candidate in
+                let title = EpisodeIdentity.normalizedTitle(candidate.title)
+                return title == untitledEpisodeTitle ? nil : title.nilIfEmpty
+            },
+            accepts: { !hasConflictingIdentity($0, $1) }
+        )
 
         return matches
+    }
+
+    /// The feed parser's placeholder for an item without a title, normalized.
+    private static let untitledEpisodeTitle = EpisodeIdentity.normalizedTitle("Untitled Episode")
+
+    /// Bulletins reuse one title for different episodes, so a title pairs two rows only when
+    /// nothing else both carry says otherwise. A missed match leaves a duplicate; a wrong one hands
+    /// the new episode the old one's progress, notes and files.
+    private static func hasConflictingIdentity(_ departed: Candidate, _ successor: Candidate) -> Bool {
+        func differ<Value: Equatable>(_ lhs: Value?, _ rhs: Value?) -> Bool {
+            guard let lhs, let rhs else {
+                return false
+            }
+            return lhs != rhs
+        }
+        return differ(guidKey(departed), guidKey(successor))
+            || differ(audioURLKey(departed), audioURLKey(successor))
+            || differ(departed.publishedAt, successor.publishedAt)
+    }
+
+    private static func guidKey(_ candidate: Candidate) -> String? {
+        candidate.guid?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+    }
+
+    private static func audioURLKey(_ candidate: Candidate) -> String? {
+        candidate.audioURL.map(URLCanonicalizer.canonicalString(forRawString:))
     }
 
     private static func matchTier(
         departed: inout [Candidate],
         successors: inout [Candidate],
         matches: inout [Match],
-        key: (Candidate) -> String?
+        key: (Candidate) -> String?,
+        accepts: (_ departed: Candidate, _ successor: Candidate) -> Bool = { _, _ in true }
     ) {
         guard !departed.isEmpty, !successors.isEmpty else {
             return
@@ -104,7 +134,9 @@ nonisolated enum EpisodeIdentityReconciler {
         var matchedDepartedIDs = Set<String>()
         var matchedSuccessorIDs = Set<String>()
         for (tierKey, departedGroup) in departedByKey where departedGroup.count == 1 {
-            guard let successorGroup = successorsByKey[tierKey], successorGroup.count == 1 else {
+            guard let successorGroup = successorsByKey[tierKey], successorGroup.count == 1,
+                  accepts(departedGroup[0], successorGroup[0])
+            else {
                 continue
             }
             matches.append(

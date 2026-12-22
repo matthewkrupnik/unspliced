@@ -37,33 +37,37 @@ enum SyncDuplicateRepairer {
 
     // MARK: - Tombstones
 
-    private struct TombstoneIndex {
-        var subscriptionClearsByFeedURL: [String: Date] = [:]
-        var progressClearsByFeedURL: [String: Date] = [:]
+    struct TombstoneIndex {
+        private var subscriptionClearsByFeedURL: [String: Date] = [:]
+        private var progressClearsByFeedURL: [String: Date] = [:]
         // Episode ID alone: fallback episode IDs are shared across raw feed-URL variants of a
         // show, and the progress index unifies on it.
-        var progressClearsByEpisodeID: [String: Date] = [:]
+        private var progressClearsByEpisodeID: [String: Date] = [:]
 
         init(_ tombstones: [SyncTombstoneRecord]) {
             for tombstone in tombstones {
-                let feedURL = URLCanonicalizer.canonicalString(forRawString: tombstone.feedURL)
-                switch SyncTombstoneScope(rawValue: tombstone.scope) {
-                case .subscription:
-                    merge(&subscriptionClearsByFeedURL, key: feedURL, deletedAt: tombstone.deletedAt)
-                case .feedProgress:
-                    merge(&progressClearsByFeedURL, key: feedURL, deletedAt: tombstone.deletedAt)
-                case .episodeProgress:
-                    guard let episodeID = tombstone.episodeID else {
-                        continue
-                    }
-                    merge(&progressClearsByEpisodeID, key: episodeID, deletedAt: tombstone.deletedAt)
-                case .playlist, .playlistItem:
-                    // Reserved and never written; known so hygiene does not delete a stray one as
-                    // malformed. Only the retention horizon collects them.
-                    continue
-                case nil:
-                    continue
+                insert(tombstone)
+            }
+        }
+
+        mutating func insert(_ tombstone: SyncTombstoneRecord) {
+            let feedURL = URLCanonicalizer.canonicalString(forRawString: tombstone.feedURL)
+            switch SyncTombstoneScope(rawValue: tombstone.scope) {
+            case .subscription:
+                Self.merge(&subscriptionClearsByFeedURL, key: feedURL, deletedAt: tombstone.deletedAt)
+            case .feedProgress:
+                Self.merge(&progressClearsByFeedURL, key: feedURL, deletedAt: tombstone.deletedAt)
+            case .episodeProgress:
+                guard let episodeID = tombstone.episodeID else {
+                    return
                 }
+                Self.merge(&progressClearsByEpisodeID, key: episodeID, deletedAt: tombstone.deletedAt)
+            case .playlist, .playlistItem:
+                // Reserved and never written; known so hygiene does not delete a stray one as
+                // malformed. Only the retention horizon collects them.
+                return
+            case nil:
+                return
             }
         }
 
@@ -92,18 +96,20 @@ enum SyncDuplicateRepairer {
         }
 
         func shadowsProgress(canonicalFeedURL: String, episodeID: String, updatedAt: Date) -> Bool {
-            if let deletedAt = progressClearsByFeedURL[canonicalFeedURL],
-               updatedAt.timeIntervalSinceReferenceDate <= deletedAt.timeIntervalSinceReferenceDate {
-                return true
+            guard let deletedAt = latestProgressClear(canonicalFeedURL: canonicalFeedURL, episodeID: episodeID) else {
+                return false
             }
-            if let deletedAt = progressClearsByEpisodeID[episodeID],
-               updatedAt.timeIntervalSinceReferenceDate <= deletedAt.timeIntervalSinceReferenceDate {
-                return true
-            }
-            return false
+            return updatedAt.timeIntervalSinceReferenceDate <= deletedAt.timeIntervalSinceReferenceDate
         }
 
-        private func merge(_ clears: inout [String: Date], key: String, deletedAt: Date) {
+        func latestProgressClear(canonicalFeedURL: String, episodeID: String) -> Date? {
+            guard let feedClear = progressClearsByFeedURL[canonicalFeedURL] else {
+                return progressClearsByEpisodeID[episodeID]
+            }
+            return max(feedClear, progressClearsByEpisodeID[episodeID] ?? feedClear)
+        }
+
+        private static func merge(_ clears: inout [String: Date], key: String, deletedAt: Date) {
             clears[key] = max(clears[key] ?? .distantPast, deletedAt)
         }
     }
@@ -299,15 +305,18 @@ enum SyncDuplicateRepairer {
         }
     }
 
+    /// Returns the group's surviving record.
+    @discardableResult
     static func mergeProgressGroup(
         _ records: [EpisodeProgressRecord],
         key: EpisodeKey,
         modelContext: ModelContext,
         result: inout SyncRepairResult
-    ) {
+    ) -> EpisodeProgressRecord {
         let best = bestProgress(in: records)
         let mergedPosition = best.position.isFinite ? max(0, best.position) : 0
         let mergedDuration = greatestDuration(in: records) ?? best.duration
+        let survivor: EpisodeProgressRecord
 
         if let keep = deterministicWinner(in: records) {
             setIfChanged(keep, \.podcastID, key.canonicalFeedURL)
@@ -315,21 +324,21 @@ enum SyncDuplicateRepairer {
             setIfChanged(keep, \.duration, mergedDuration)
             setIfChanged(keep, \.isPlayed, best.isPlayed)
             setIfChanged(keep, \.updatedAt, best.updatedAt)
+            survivor = keep
 
             for record in records where record !== keep {
                 modelContext.delete(record)
             }
         } else {
-            modelContext.insert(
-                EpisodeProgressRecord(
-                    episodeID: key.episodeID,
-                    podcastID: key.canonicalFeedURL,
-                    position: mergedPosition,
-                    duration: mergedDuration,
-                    isPlayed: best.isPlayed,
-                    updatedAt: best.updatedAt
-                )
+            survivor = EpisodeProgressRecord(
+                episodeID: key.episodeID,
+                podcastID: key.canonicalFeedURL,
+                position: mergedPosition,
+                duration: mergedDuration,
+                isPlayed: best.isPlayed,
+                updatedAt: best.updatedAt
             )
+            modelContext.insert(survivor)
             for record in records {
                 modelContext.delete(record)
             }
@@ -338,6 +347,7 @@ enum SyncDuplicateRepairer {
         result.duplicateProgressRecordsFound += records.count - 1
         result.progressGroupsMerged += 1
         result.progressRecordsDeleted += records.count - 1
+        return survivor
     }
 
     // MARK: - Winner selection and merge helpers

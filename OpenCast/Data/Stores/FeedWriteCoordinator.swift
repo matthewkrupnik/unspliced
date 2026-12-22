@@ -213,7 +213,8 @@ final class FeedWriteCoordinator {
         let canonicalFeedURL = URLCanonicalizer.canonicalString(forRawString: feedURLString)
 
         if let newFeedURL = outcome.newFeedURL,
-           URLCanonicalizer.canonicalString(for: newFeedURL) != canonicalFeedURL {
+           URLCanonicalizer.canonicalString(for: newFeedURL) != canonicalFeedURL,
+           !FeedRelocationAdvisor.isHTTPSDowngrade(from: canonicalFeedURL, to: newFeedURL) {
             // The tag is the publisher's explicit instruction, so it migrates; the migration commits only
             // if its own fetch of the new URL succeeds.
             do {

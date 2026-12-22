@@ -400,6 +400,25 @@ struct EpisodeSearchTests {
         #expect(matches.map(\.episodeID) == ["accented"])
     }
 
+    @Test(
+        "Title fallback matches and highlights words with combining marks and joiners",
+        arguments: ["हिन्दी", "שָׁלוֹם", "می\u{200C}خواهم"]
+    )
+    func titleFallbackMatchesCombiningMarkWords(word: String) throws {
+        let results = EpisodeSearch.results(
+            in: [
+                makeEpisode(id: "miss", title: "Daily Notes"),
+                makeEpisode(id: "match", title: "One \(word) two")
+            ],
+            query: word,
+            mode: .episodes
+        )
+
+        #expect(resultIDs(results) == ["match"])
+        let result = try #require(results.first)
+        #expect(highlightedSegments(in: result.highlightedTitle) == [word])
+    }
+
     @Test("Episodes mode preserves source order")
     func episodesModePreservesSourceOrder() {
         let episodes = [

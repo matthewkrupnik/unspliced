@@ -11,6 +11,9 @@ enum EpisodeIdentityMigrationApplier {
         modelContext: ModelContext
     ) throws {
         let deletedAt = Date.now
+        var progressTombstones = SyncDuplicateRepairer.TombstoneIndex(
+            try modelContext.fetch(FetchDescriptor<SyncTombstoneRecord>())
+        )
         for match in matches {
             try migrateNotes(
                 from: match.departedEpisodeID,
@@ -22,6 +25,7 @@ enum EpisodeIdentityMigrationApplier {
                 from: match.departedEpisodeID,
                 to: match.successorEpisodeID,
                 canonicalFeedURL: canonicalFeedURL,
+                tombstones: progressTombstones,
                 modelContext: modelContext
             )
             for migrator in sidecarMigrators {
@@ -44,14 +48,14 @@ enum EpisodeIdentityMigrationApplier {
                 canonicalFeedURL: canonicalFeedURL,
                 modelContext: modelContext
             )
-            modelContext.insert(
-                SyncTombstoneRecord(
-                    scope: .episodeProgress,
-                    feedURL: canonicalFeedURL,
-                    episodeID: match.departedEpisodeID,
-                    deletedAt: deletedAt
-                )
+            let tombstone = SyncTombstoneRecord(
+                scope: .episodeProgress,
+                feedURL: canonicalFeedURL,
+                episodeID: match.departedEpisodeID,
+                deletedAt: deletedAt
             )
+            modelContext.insert(tombstone)
+            progressTombstones.insert(tombstone)
         }
     }
 
@@ -87,10 +91,13 @@ enum EpisodeIdentityMigrationApplier {
         }
     }
 
+    /// An identity that returns to an ID it once left meets the tombstone that departure wrote, so
+    /// the re-keyed row must be stamped past it or the next repair deletes it on every device.
     private static func migrateProgressRecords(
         from oldEpisodeID: String,
         to newEpisodeID: String,
         canonicalFeedURL: String,
+        tombstones: SyncDuplicateRepairer.TombstoneIndex,
         modelContext: ModelContext
     ) throws {
         let targetOldID = oldEpisodeID
@@ -113,20 +120,42 @@ enum EpisodeIdentityMigrationApplier {
                 }
             )
         )
+        // Dropped before the merge: a row repair is about to delete must not outrank the migrated one.
+        var liveExistingRecords: [EpisodeProgressRecord] = []
+        for record in existingRecords {
+            if tombstones.shadowsProgress(
+                canonicalFeedURL: canonicalFeedURL,
+                episodeID: newEpisodeID,
+                updatedAt: record.updatedAt
+            ) {
+                modelContext.delete(record)
+            } else {
+                liveExistingRecords.append(record)
+            }
+        }
         for record in migratingRecords {
             record.episodeID = newEpisodeID
             record.podcastID = canonicalFeedURL
         }
 
-        let group = migratingRecords + existingRecords
+        let group = migratingRecords + liveExistingRecords
+        var survivor = group[0]
         if group.count > 1 {
             var mergeResult = SyncRepairResult()
-            SyncDuplicateRepairer.mergeProgressGroup(
+            survivor = SyncDuplicateRepairer.mergeProgressGroup(
                 group,
                 key: .init(canonicalFeedURL: canonicalFeedURL, episodeID: newEpisodeID),
                 modelContext: modelContext,
                 result: &mergeResult
             )
+        }
+
+        if let clearedAt = tombstones.latestProgressClear(
+            canonicalFeedURL: canonicalFeedURL,
+            episodeID: newEpisodeID
+        ), survivor.updatedAt.timeIntervalSinceReferenceDate <= clearedAt.timeIntervalSinceReferenceDate {
+            // A whole second, because CloudKit may round either date.
+            survivor.updatedAt = clearedAt.addingTimeInterval(1)
         }
     }
 

@@ -1,3 +1,4 @@
+import SQLite3
 import Testing
 @testable import OpenCast
 
@@ -96,5 +97,62 @@ struct EpisodeSearchQueryCompilerTests {
                 $0.matchExpression.count < 1_000
             }
         )
+    }
+
+    @Test(
+        "Every compiled literal is one index token",
+        arguments: [
+            "हिन्दी समाचार", "বাংলা সংবাদ", "தமிழ் செய்திகள்", "ภาษาไทย ข่าว",
+            "שָׁלוֹם עוֹלָם", "مُحَمَّد", "می\u{200C}خواهم", "क्\u{200D}ष",
+            "café", "cafe\u{301}", "IŞIK ışık", "中文播客", "プログラミング か\u{3099}",
+            "葛\u{E0100}飾", "▶\u{FE0F}Episode 1\u{FE0F}\u{20E3}", "a\u{20DD}b", "xⒶy",
+            "\u{0D4E}-a", "Подкаст й ё", "Ελλάδα",
+        ]
+    )
+    func compiledLiteralsAreSingleIndexTokens(query: String) throws {
+        var handle: OpaquePointer?
+        try #require(sqlite3_open(":memory:", &handle) == SQLITE_OK)
+        let db = try #require(handle)
+        defer { sqlite3_close_v2(db) }
+        try SQLiteEpisodeSearchIndex.ensureSchema(in: db)
+        try LocalCacheSQLite.run(
+            "INSERT INTO episode_search_fts (rowid, title) VALUES (1, ?)",
+            operation: "test insert",
+            db: db
+        ) { statement in
+            try LocalCacheSQLite.bind(
+                SearchTextNormalization.canonicalSearchText(query),
+                at: 1,
+                statement: statement,
+                db: db,
+                operation: "test insert"
+            )
+        }
+
+        let compiled = try #require(
+            EpisodeSearchQueryCompiler.compile(query, mode: .fullText)
+        )
+        let channels = compiled.primaryChannels
+            + [compiled.relaxedChannel].compactMap { $0 }
+        for channel in channels {
+            var rowIDs: [Int] = []
+            try LocalCacheSQLite.query(
+                "SELECT rowid FROM episode_search_fts WHERE episode_search_fts MATCH ?",
+                operation: "test query",
+                db: db,
+                bindings: { statement in
+                    try LocalCacheSQLite.bind(
+                        channel.matchExpression,
+                        at: 1,
+                        statement: statement,
+                        db: db,
+                        operation: "test query"
+                    )
+                }
+            ) { statement in
+                rowIDs.append(Int(sqlite3_column_int64(statement, 0)))
+            }
+            #expect(rowIDs == [1], "\(channel.kind): \(channel.matchExpression)")
+        }
     }
 }
