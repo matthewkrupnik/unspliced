@@ -106,4 +106,123 @@ struct LibraryProgressWriteTests {
         #expect(store.progressRecords.map(\.episodeID) == [episodeID])
         #expect(store.syncedStoreSelfSaveCount == 1)
     }
+    @Test("The app's own progress saves cause no refetch on the next tick or activation")
+    func ownProgressSavesCauseNoRefetch() async throws {
+        let (store, context) = try await makeStoreWithSettledProbe()
+        let refetches = store.progressRefetchRevision
+        let skips = store.syncedProgressProbeSkipCount
+
+        #expect(save(store, position: 90, modelContext: context))
+        #expect(try !store.reloadSyncedUserData(modelContext: context).progressRecordsChanged)
+        // Saved behind Now Playing, onto a row the store already publishes.
+        #expect(save(store, position: 150, modelContext: context, refreshObservableProgress: false))
+        _ = try store.reloadSyncedUserData(modelContext: context)
+        // The first save for another episode.
+        #expect(save(store, episodeID: "second-episode", position: 20, modelContext: context))
+        _ = try store.reloadSyncedUserData(modelContext: context)
+        store.refreshProgressRecords(modelContext: context)
+
+        #expect(store.syncedProgressProbeSkipCount == skips + 3)
+        #expect(store.progressRefetchRevision == refetches)
+        #expect(store.progressRecord(for: Self.episodeID)?.position == 150)
+        #expect(store.progressRecord(for: "second-episode")?.position == 20)
+    }
+
+    @Test("A remote row that landed before an own save is still picked up")
+    func remoteRowBeforeOwnSaveIsPickedUp() async throws {
+        let (store, context) = try await makeStoreWithSettledProbe()
+        context.insert(remoteRecord())
+        try context.save()
+
+        #expect(save(store, position: 90, modelContext: context))
+        let result = try store.reloadSyncedUserData(modelContext: context)
+
+        #expect(result.progressRecordsChanged)
+        #expect(store.progressRecord(for: "remote-episode")?.position == 40)
+    }
+
+    @Test("A remote row that lands during an own save is still picked up")
+    func remoteRowDuringOwnSaveIsPickedUp() async throws {
+        var rowLandingWithNextSave: EpisodeProgressRecord?
+        let (store, context) = try await makeStoreWithSettledProbe { modelContext in
+            if let row = rowLandingWithNextSave {
+                rowLandingWithNextSave = nil
+                modelContext.insert(row)
+            }
+            try modelContext.save()
+        }
+        rowLandingWithNextSave = remoteRecord()
+
+        #expect(save(store, position: 90, modelContext: context))
+        #expect(rowLandingWithNextSave == nil)
+        store.refreshProgressRecords(modelContext: context)
+
+        #expect(store.progressRecord(for: "remote-episode")?.position == 40)
+    }
+
+    @Test("A new row saved without the observable refresh still publishes on activation")
+    func suppressedNewRowPublishesOnActivation() async throws {
+        let (store, context) = try await makeStoreWithSettledProbe()
+
+        #expect(save(
+            store,
+            episodeID: "suppressed-episode",
+            position: 30,
+            modelContext: context,
+            refreshObservableProgress: false
+        ))
+        #expect(store.progressRecord(for: "suppressed-episode") == nil)
+        store.refreshProgressRecords(modelContext: context)
+
+        #expect(store.progressRecord(for: "suppressed-episode")?.position == 30)
+    }
+
+    // MARK: - Helpers
+
+    private static let episodeID = "playing-episode"
+    private static let podcastID = "https://example.com/playing.xml"
+
+    /// One published row, and a probe that matches the store.
+    private func makeStoreWithSettledProbe(
+        performSave: @escaping (ModelContext) throws -> Void = { try $0.save() }
+    ) async throws -> (LibraryStore, ModelContext) {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let store = LibraryStore(
+            localCache: SQLiteLocalLibraryCacheStore.inMemory(),
+            savePlaybackSkipSettingsModelContext: performSave
+        )
+        await store.load(modelContext: context)
+        #expect(save(store, position: 30, modelContext: context))
+        _ = try store.reloadSyncedUserData(modelContext: context)
+        return (store, context)
+    }
+
+    private func save(
+        _ store: LibraryStore,
+        episodeID: String = Self.episodeID,
+        position: TimeInterval,
+        modelContext: ModelContext,
+        refreshObservableProgress: Bool = true
+    ) -> Bool {
+        store.updateProgress(
+            episodeID: episodeID,
+            podcastID: Self.podcastID,
+            position: position,
+            duration: 600,
+            modelContext: modelContext,
+            refreshObservableProgress: refreshObservableProgress
+        )
+    }
+
+    /// Stamped older than the playing row, so only the row count gives it away.
+    private func remoteRecord() -> EpisodeProgressRecord {
+        EpisodeProgressRecord(
+            episodeID: "remote-episode",
+            podcastID: Self.podcastID,
+            position: 40,
+            duration: 600,
+            updatedAt: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+    }
 }

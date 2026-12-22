@@ -145,13 +145,13 @@ pub async fn run_dispatch(env: &Env, db: crate::database::Authority) -> Result<V
 /// The operator alert webhook. The endpoint is deployment configuration, not
 /// source: alerting is on only when all three secrets are set, and a
 /// non-HTTPS URL is refused so the bearer credential never travels in clear.
-pub(super) struct AlertTarget {
+pub(crate) struct AlertTarget {
     url: String,
     credential: String,
     recipient: String,
 }
 
-pub(super) fn alert_target(env: &Env) -> Option<AlertTarget> {
+pub(crate) fn alert_target(env: &Env) -> Option<AlertTarget> {
     let secret = |name: &str| {
         env.secret(name)
             .ok()
@@ -174,7 +174,7 @@ pub(super) fn alert_target(env: &Env) -> Option<AlertTarget> {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum AlertDraft<'a> {
+pub(crate) enum AlertDraft<'a> {
     Watchdog {
         lane: &'a str,
         bucket: i64,
@@ -205,6 +205,11 @@ pub(super) enum AlertDraft<'a> {
         stall_since: i64,
         completions: i64,
     },
+    CircuitPaused {
+        lane: &'a str,
+        reason: &'a str,
+        at: i64,
+    },
 }
 
 impl AlertDraft<'_> {
@@ -224,6 +229,7 @@ impl AlertDraft<'_> {
             Self::Recovery {
                 lane, stall_since, ..
             } => format!("feed-polling-recovered-{lane}-{stall_since}"),
+            Self::CircuitPaused { lane, at, .. } => format!("apns-circuit-paused-{lane}-{at}"),
         }
     }
     fn body(self) -> String {
@@ -233,6 +239,7 @@ impl AlertDraft<'_> {
             Self::Armed { lane } => format!("Feed polling alerts are armed for {lane}."),
             Self::Onset { lane, healthy_overdue, late_600, in_flight, oldest_due_seconds, .. } | Self::Hourly { lane, healthy_overdue, late_600, in_flight, oldest_due_seconds, .. } => format!("Feed polling is late or stalled ({lane}). Healthy overdue: {healthy_overdue}; late_600: {late_600}; oldest healthy overdue: {oldest_due_seconds}s; in flight: {in_flight}."),
             Self::Recovery { lane, stall_since, completions } => format!("Feed polling recovered for {lane} after {}s; {completions} completions in 5 min.", now().saturating_sub(stall_since)),
+            Self::CircuitPaused { lane, reason, .. } => format!("All push notifications are paused for {lane}: {reason}. They stay paused until an operator resumes them (NotificationsWorker README, APNs circuit recovery)."),
         }
     }
     fn payload(self) -> Value {
@@ -265,6 +272,13 @@ impl AlertDraft<'_> {
                 "immediate",
                 Value::Null,
             ),
+            Self::CircuitPaused { lane, .. } => (
+                format!("Push notifications paused ({lane})"),
+                "time_sensitive",
+                "one_day",
+                "immediate",
+                json!("apns-circuit-paused"),
+            ),
         };
         json!({"schema_version":1,"title":title,"subtitle":"","body":self.body(),"sound":"default","badge":null,"interruption_level":interruption_level,"relevance_score":null,"category_id":null,"thread_id":null,"collapse_id":collapse_id,"expiration":expiration,"priority":priority,"custom_data":{}})
     }
@@ -273,12 +287,12 @@ impl AlertDraft<'_> {
 /// The relay's answer to one alert request. `status` is 0 when the request
 /// or its response failed before an HTTP status was read.
 #[derive(Clone, Copy)]
-pub(super) struct AlertReply {
+pub(crate) struct AlertReply {
     pub delivered: bool,
     pub status: u16,
 }
 
-pub(super) async fn send_alert(target: &AlertTarget, draft: AlertDraft<'_>) -> Result<AlertReply> {
+pub(crate) async fn send_alert(target: &AlertTarget, draft: AlertDraft<'_>) -> Result<AlertReply> {
     let envelope = json!({"recipient":target.recipient,"draft":draft.payload()});
     let headers = Headers::new();
     headers.set("authorization", &format!("Bearer {}", target.credential))?;

@@ -1167,8 +1167,10 @@ struct EpisodeAdFreePassCoordinatorTests {
         #expect(await waitUntil { fixture.coordinator.queueState == .idle && fixture.coordinator.activeEpisodeID == nil })
         #expect(analysisEnvironment.sends.count == 1)
 
-        // The episode's record stays running until a start moves it on; a
-        // re-tap starts a new run instead of waiting on it.
+        // The episode reads as never analysed, not as running or failed; a
+        // re-tap starts a new run.
+        #expect(fixture.adAnalyses.record(for: episode.episodeID) == nil)
+        #expect(fixture.presentation(for: episode) == .idle)
         analysisEnvironment.answer = .sponsorRead
         fixture.enqueue(episode)
         #expect(await waitUntil { fixture.adAnalyses.record(for: episode.episodeID)?.state == .completed })
@@ -1200,6 +1202,56 @@ struct EpisodeAdFreePassCoordinatorTests {
         #expect(analysisEnvironment.latestRun?.state == .expired)
         #expect(await waitUntil { fixture.coordinator.activeEpisodeID == nil })
         #expect(handle.completions == [false])
+    }
+
+    @Test("Removing an item whose analysis expired settles its record, and a re-tap resumes the paid run")
+    func removingExpiredItemSettlesItsRecord() async throws {
+        let analysisEnvironment = ScriptedAdAnalysisRunEnvironment()
+        analysisEnvironment.answer = .hold
+        let fixture = try await makeFixture(
+            downloader: ImmediateEpisodeAudioDownloader(contents: Data("downloaded audio".utf8)),
+            analysisEnvironment: analysisEnvironment
+        )
+        let episode = makeEpisode(episodeID: "ad-free-remove-expired")
+        fixture.enqueue(episode)
+        #expect(await waitUntil { analysisEnvironment.sends.count == 1 })
+        fixture.coordinator.cancellationSource.cancel(reason: .sessionExpiration)
+        #expect(await waitUntil {
+            fixture.coordinator.isQueuePausedForEnvironmentalInterrupt && !fixture.adAnalyses.hasActiveJob
+        })
+        #expect(fixture.adAnalyses.record(for: episode.episodeID)?.state == .running)
+        let runID = try #require(analysisEnvironment.latestRun).id
+
+        fixture.coordinator.removePendingItem(episodeID: episode.episodeID, modelContext: fixture.context)
+
+        #expect(fixture.coordinator.queueState == .idle)
+        #expect(fixture.adAnalyses.record(for: episode.episodeID) == nil)
+
+        analysisEnvironment.answer = .sponsorRead
+        fixture.enqueue(episode)
+        #expect(await fixture.waitForDrain())
+        #expect(fixture.adAnalyses.record(for: episode.episodeID)?.state == .completed)
+        #expect(analysisEnvironment.resolvedRunIDs == [nil, runID])
+    }
+
+    @Test("An expiry that lands between two items leaves the next one queued for the automatic resume")
+    func expiryBetweenItemsPausesEnvironmentally() async throws {
+        let fixture = try await makeFixture(
+            downloader: ImmediateEpisodeAudioDownloader(contents: Data("downloaded audio".utf8))
+        )
+        let first = makeEpisode(episodeID: "expiry-between-1")
+        let second = makeEpisode(episodeID: "expiry-between-2")
+        let source = fixture.coordinator.cancellationSource
+        fixture.enqueue(first, refreshSkipZones: {
+            source.cancel(reason: .sessionExpiration)
+            return 1
+        })
+        fixture.enqueue(second)
+
+        #expect(await waitUntil { fixture.coordinator.queueState == .pausedInterrupted })
+        #expect(fixture.coordinator.drainOutcomes.map(\.kind) == [.completed(zoneCount: 1)])
+        #expect(fixture.coordinator.queueItems.map(\.episodeID) == [second.episodeID])
+        #expect(fixture.coordinator.isQueuePausedForEnvironmentalInterrupt)
     }
 
     @Test("A queue an earlier build left deferred at its daily limit restores as an ordinary queue and drains")

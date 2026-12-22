@@ -2229,6 +2229,280 @@ struct DownloadStoreTests {
         #expect(fixture.downloads.record(for: episodeID)?.state == .downloading)
     }
 
+    @Test("A detached download that fails moves its record to Failed, and a retry completes it")
+    func detachedFailureFailsRecord() async throws {
+        let episodeID = "detached-failed"
+        let downloader = DetachedTaskEpisodeAudioDownloader(livePaths: ["/downloads/\(episodeID)-token.partial"])
+        let fixture = try await KeepLimitFixture.make(downloader: downloader)
+        try fixture.insertDownloading(episodeID, podcastID: KeepLimitFixture.showA)
+        try await fixture.reload()
+        try #require(fixture.downloads.record(for: episodeID)?.state == .downloading)
+
+        downloader.fail(stem: episodeID, with: EpisodeDownloadError.invalidHTTPStatus(503))
+        await fixture.downloads.adoptFinishedBackgroundDownloads(modelContext: fixture.context)
+
+        let record = try #require(fixture.downloads.record(for: episodeID))
+        #expect(record.state == .failed)
+        #expect(record.errorMessage == EpisodeDownloadError.invalidHTTPStatus(503).localizedDescription)
+
+        fixture.downloads.retryDownload(record, modelContext: fixture.context)
+        try await fixture.downloads.waitForDownload(episodeID: episodeID)
+        #expect(fixture.downloads.record(for: episodeID)?.state == .completed)
+    }
+
+    @Test("A detached failure reported before the records load still fails its record")
+    func detachedFailureBeforeLoadFailsRecord() async throws {
+        let episodeID = "detached-failed-early"
+        let downloader = DetachedTaskEpisodeAudioDownloader(livePaths: ["/downloads/\(episodeID)-token.partial"])
+        let fixture = try await KeepLimitFixture.make(downloader: downloader)
+        try fixture.insertDownloading(episodeID, podcastID: KeepLimitFixture.showA)
+        downloader.fail(stem: episodeID, with: EpisodeDownloadError.invalidHTTPStatus(503), staysListed: true)
+
+        await fixture.downloads.adoptFinishedBackgroundDownloads(modelContext: fixture.context)
+        try #require(fixture.downloads.records.isEmpty)
+        try await fixture.reload()
+
+        let record = try #require(fixture.downloads.record(for: episodeID))
+        #expect(record.state == .failed)
+        #expect(record.errorMessage == EpisodeDownloadError.invalidHTTPStatus(503).localizedDescription)
+    }
+
+    @Test("Pausing a detached download stops it and pauses at zero, and resume starts over")
+    func pausingDetachedDownload() async throws {
+        let episodeID = "detached-paused"
+        let downloader = DetachedTaskEpisodeAudioDownloader(livePaths: [
+            "/downloads/\(episodeID)-token.partial",
+            "/downloads/other-token.partial",
+        ])
+        let fixture = try await KeepLimitFixture.make(downloader: downloader)
+        try fixture.insertDownloading(episodeID, podcastID: KeepLimitFixture.showA)
+        try await fixture.reload()
+
+        fixture.downloads.pauseDownload(episodeID: episodeID, modelContext: fixture.context)
+
+        let record = try #require(fixture.downloads.record(for: episodeID))
+        #expect(record.state == .paused)
+        #expect(record.bytesReceived == 0)
+        #expect(record.errorMessage == nil)
+        #expect(fixture.downloads.lastErrorMessage == nil)
+        #expect(await downloader.liveDetachedTemporaryPaths() == ["/downloads/other-token.partial"])
+
+        fixture.downloads.resumeDownload(episodeID: episodeID, modelContext: fixture.context)
+        try await fixture.downloads.waitForDownload(episodeID: episodeID)
+        #expect(fixture.downloads.record(for: episodeID)?.state == .completed)
+    }
+
+    @Test("Pausing a detached download that already finished completes it")
+    func pausingFinishedDetachedDownloadCompletes() async throws {
+        let episodeID = "detached-paused-late"
+        let downloader = DetachedTaskEpisodeAudioDownloader(livePaths: ["/downloads/\(episodeID)-token.partial"])
+        let fixture = try await KeepLimitFixture.make(downloader: downloader)
+        try fixture.insertDownloading(episodeID, podcastID: KeepLimitFixture.showA)
+        try await fixture.reload()
+        try writeFinishedBackgroundDownload(
+            EpisodeDownloadAudioFixtures.taggedMP3,
+            episodeID: episodeID,
+            fileStore: fixture.fileStore
+        )
+
+        fixture.downloads.pauseDownload(episodeID: episodeID, modelContext: fixture.context)
+
+        #expect(await waitUntil { fixture.downloads.record(for: episodeID)?.state == .completed })
+    }
+
+    @Test("Cancel, delete, delete all, restart and the data nuke each stop a detached download", arguments: DetachedDownloadRemoval.allCases)
+    func removalsStopDetachedDownload(removal: DetachedDownloadRemoval) async throws {
+        let episodeID = "detached-removed"
+        let downloader = DetachedTaskEpisodeAudioDownloader(livePaths: ["/downloads/\(episodeID)-token.partial"])
+        let fixture = try await KeepLimitFixture.make(downloader: downloader)
+        try fixture.insertDownloading(episodeID, podcastID: KeepLimitFixture.showA)
+        try await fixture.reload()
+        let record = try #require(fixture.downloads.record(for: episodeID))
+        try #require(record.state == .downloading)
+
+        switch removal {
+        case .cancel:
+            fixture.downloads.cancelDownload(episodeID: episodeID, modelContext: fixture.context)
+        case .delete:
+            fixture.downloads.deleteDownload(record, modelContext: fixture.context)
+        case .deleteAll:
+            fixture.downloads.deleteAllDownloads(modelContext: fixture.context)
+        case .restart:
+            fixture.downloads.startDownload(
+                for: fixture.episode(episodeID, podcastID: KeepLimitFixture.showA),
+                modelContext: fixture.context
+            )
+            try await fixture.downloads.waitForDownload(episodeID: episodeID)
+        case .nuke:
+            try await fixture.downloads.nukeAllDownloads(modelContext: fixture.context)
+        }
+
+        #expect(await downloader.liveDetachedTemporaryPaths().isEmpty)
+        #expect(fixture.downloads.record(for: episodeID)?.state == (removal == .restart ? .completed : nil))
+    }
+
+    @Test("Load adopts a finished background download under the extension its bytes prove, saved before the move")
+    func loadSettlesAdoptedDownloadExtension() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let fileStore = EpisodeDownloadFileStore(baseDirectory: try makeTemporaryDirectory())
+        let store = DownloadStore(downloader: ScriptedEpisodeAudioDownloader(contents: nil), fileStore: fileStore)
+        let episodeID = "adopted-extensionless"
+        let sourceURL = try #require(URL(string: Self.extensionlessAudioURL))
+        let provisionalPath = fileStore.relativePath(episodeID: episodeID, sourceAudioURL: sourceURL)
+        try #require(provisionalPath.hasSuffix(".audio"))
+        context.insert(
+            EpisodeDownloadRecord(
+                episodeID: episodeID,
+                podcastID: "https://example.com/feed.xml",
+                sourceAudioURL: sourceURL.absoluteString,
+                localRelativePath: provisionalPath,
+                state: .downloading
+            )
+        )
+        try context.save()
+        let audio = EpisodeDownloadAudioFixtures.taggedMP3
+        try writeFinishedBackgroundDownload(audio, episodeID: episodeID, fileStore: fileStore)
+        var finishedFileExistedWhenNamed: Bool?
+        store.onEpisodeStateChanged = { _ in
+            guard finishedFileExistedWhenNamed == nil,
+                  store.record(for: episodeID)?.localRelativePath?.hasSuffix(".mp3") == true
+            else {
+                return
+            }
+            finishedFileExistedWhenNamed = (try? fileStore.finishedBackgroundDownloadURL(episodeID: episodeID)) != nil
+        }
+
+        await store.load(modelContext: context)
+
+        let record = try #require(store.record(for: episodeID))
+        let relativePath = try #require(record.localRelativePath)
+        #expect(record.state == .completed)
+        #expect(relativePath.hasSuffix(".mp3"))
+        #expect(try Data(contentsOf: fileStore.fileURL(relativePath: relativePath)) == audio)
+        #expect(try downloadsDirectoryFileNames(fileStore) == ["\(episodeID).mp3"])
+        #expect(finishedFileExistedWhenNamed == true)
+    }
+
+    @Test("Load fails a record whose finished background download is empty or a web page", arguments: ["", "<html><body>Sign in</body></html>"])
+    func loadRejectsAdoptedNonAudio(contents: String) async throws {
+        let fixture = try await KeepLimitFixture.make(
+            downloader: ScriptedEpisodeAudioDownloader(contents: EpisodeDownloadAudioFixtures.taggedMP3)
+        )
+        let episodeID = "adopted-not-audio"
+        try fixture.insertDownloading(episodeID, podcastID: KeepLimitFixture.showA)
+        try writeFinishedBackgroundDownload(Data(contents.utf8), episodeID: episodeID, fileStore: fixture.fileStore)
+
+        try await fixture.reload()
+
+        let record = try #require(fixture.downloads.record(for: episodeID))
+        #expect(record.state == .failed)
+        #expect(record.errorMessage == EpisodeDownloadError.notAudio.localizedDescription)
+        #expect(try downloadsDirectoryFileNames(fixture.fileStore).isEmpty)
+
+        fixture.downloads.retryDownload(record, modelContext: fixture.context)
+        try await fixture.downloads.waitForDownload(episodeID: episodeID)
+        #expect(fixture.downloads.record(for: episodeID)?.state == .completed)
+    }
+
+    @Test(
+        "A response that is not audio fails the download, keeps no file and can be retried",
+        arguments: [
+            (contents: "", mimeType: "audio/mpeg"),
+            (contents: "<!DOCTYPE html><html><body>Sign in</body></html>", mimeType: "text/html"),
+            (contents: "{\"error\":true}", mimeType: "application/json"),
+            (contents: "Not found", mimeType: "text/plain"),
+        ]
+    )
+    func nonAudioResponseFailsDownload(contents: String, mimeType: String) async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let fileStore = EpisodeDownloadFileStore(baseDirectory: try makeTemporaryDirectory())
+        let store = DownloadStore(
+            downloader: ChunkedEpisodeAudioDownloader(
+                chunks: [Data(contents.utf8)],
+                metadata: EpisodeDownloadResponseMetadata(entityTag: nil, lastModified: nil, mimeType: mimeType)
+            ),
+            fileStore: fileStore
+        )
+        var completedEpisodeIDs: [String] = []
+        store.onDownloadCompleted = { record, _ in
+            completedEpisodeIDs.append(record.episodeID)
+        }
+        let episode = makeEpisode(episodeID: "not-audio")
+
+        store.startDownload(for: episode, modelContext: context)
+        try await store.waitForDownload(episodeID: episode.episodeID)
+
+        let record = try #require(store.record(for: episode.episodeID))
+        #expect(record.state == .failed)
+        #expect(record.errorMessage == EpisodeDownloadError.notAudio.localizedDescription)
+        #expect(completedEpisodeIDs.isEmpty)
+        #expect(try downloadsDirectoryFileNames(fileStore).isEmpty)
+
+        let retryStore = DownloadStore(
+            downloader: ScriptedEpisodeAudioDownloader(contents: EpisodeDownloadAudioFixtures.taggedMP3),
+            fileStore: fileStore
+        )
+        await retryStore.load(modelContext: context)
+        retryStore.retryDownload(try #require(retryStore.record(for: episode.episodeID)), modelContext: context)
+        try await retryStore.waitForDownload(episodeID: episode.episodeID)
+        #expect(retryStore.record(for: episode.episodeID)?.state == .completed)
+    }
+
+    @Test("Audio a server labels as text still completes")
+    func audioLabeledTextCompletes() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let fileStore = EpisodeDownloadFileStore(baseDirectory: try makeTemporaryDirectory())
+        let store = DownloadStore(
+            downloader: ChunkedEpisodeAudioDownloader(
+                chunks: [EpisodeDownloadAudioFixtures.taggedMP3],
+                metadata: EpisodeDownloadResponseMetadata(entityTag: nil, lastModified: nil, mimeType: "text/plain")
+            ),
+            fileStore: fileStore
+        )
+        let episode = makeEpisode(episodeID: "labeled-text")
+
+        store.startDownload(for: episode, modelContext: context)
+        try await store.waitForDownload(episodeID: episode.episodeID)
+
+        #expect(store.record(for: episode.episodeID)?.state == .completed)
+    }
+
+    @Test("A resume answered with a web page fails without keeping the page as a partial")
+    func resumeAnsweredWithWebPageKeepsNoPartial() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let fileStore = EpisodeDownloadFileStore(baseDirectory: try makeTemporaryDirectory())
+        let downloader = ScriptedEpisodeAudioDownloader(contents: Data("<html><body>Sign in</body></html>".utf8))
+        let store = DownloadStore(downloader: downloader, fileStore: fileStore)
+        let episodeID = "resume-web-page"
+        let sourceURL = try #require(URL(string: "https://example.com/\(episodeID).mp3"))
+        try fileStore.prepareDownloadsDirectory()
+        try Data("abc".utf8).write(to: fileStore.pausedPartialFileURL(episodeID: episodeID))
+        context.insert(
+            EpisodeDownloadRecord(
+                episodeID: episodeID,
+                podcastID: "https://example.com/feed.xml",
+                sourceAudioURL: sourceURL.absoluteString,
+                localRelativePath: fileStore.relativePath(episodeID: episodeID, sourceAudioURL: sourceURL),
+                state: .paused,
+                bytesReceived: 3
+            )
+        )
+        try context.save()
+        await store.load(modelContext: context)
+
+        store.resumeDownload(episodeID: episodeID, modelContext: context)
+        try await store.waitForDownload(episodeID: episodeID)
+
+        let record = try #require(store.record(for: episodeID))
+        #expect(record.state == .failed)
+        #expect(record.errorMessage == EpisodeDownloadError.notAudio.localizedDescription)
+        #expect(try downloadsDirectoryFileNames(fileStore).isEmpty)
+    }
+
     @Test("onDownloadCompleted fires once per finished download, never for reloads or deletes")
     func completionHookFiresOnce() async throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)
@@ -3088,6 +3362,17 @@ struct DownloadStoreTests {
         }
     }
 
+    /// Leaves `contents` as a background session does when no caller waits for it.
+    private func writeFinishedBackgroundDownload(
+        _ contents: Data,
+        episodeID: String,
+        fileStore: EpisodeDownloadFileStore
+    ) throws {
+        let temporaryURL = fileStore.temporaryFileURL(episodeID: episodeID, token: UUID().uuidString)
+        try fileStore.prepareDownloadsDirectory()
+        try contents.write(to: BackgroundEpisodeAudioDownloader.finishedFileURL(forTemporaryURL: temporaryURL))
+    }
+
     private func downloadsDirectoryFileNames(_ fileStore: EpisodeDownloadFileStore) throws -> [String] {
         try FileManager.default.contentsOfDirectory(
             at: fileStore.downloadsDirectory,
@@ -3761,9 +4046,26 @@ private final class KeepLimitFixture {
     }
 }
 
-/// Reports a download a background session runs for an earlier process.
-private struct DetachedTaskEpisodeAudioDownloader: EpisodeAudioDownloading {
-    let livePaths: Set<String>
+/// Reports the downloads a background session runs for an earlier process; its own complete at
+/// once with audio.
+nonisolated private final class DetachedTaskEpisodeAudioDownloader: EpisodeAudioDownloading, @unchecked Sendable {
+    private let lock = NSLock()
+    private var livePaths: Set<String>
+    private var failuresByStem: [String: any Error] = [:]
+
+    init(livePaths: Set<String>) {
+        self.livePaths = livePaths
+    }
+
+    /// `staysListed` keeps the task among the live ones, as when it fails just after they are listed.
+    func fail(stem: String, with error: any Error, staysListed: Bool = false) {
+        lock.withLock {
+            failuresByStem[stem] = error
+            if !staysListed {
+                removeLivePaths(stem: stem)
+            }
+        }
+    }
 
     nonisolated func download(
         from sourceURL: URL,
@@ -3772,10 +4074,40 @@ private struct DetachedTaskEpisodeAudioDownloader: EpisodeAudioDownloading {
         onResponseMetadata: @escaping @MainActor @Sendable (EpisodeDownloadResponseMetadata) -> Void,
         progress: @escaping @MainActor @Sendable (_ bytesReceived: Int64, _ bytesExpected: Int64?) -> Void
     ) async throws {
-        throw EpisodeDownloadError.interrupted
+        try EpisodeDownloadAudioFixtures.taggedMP3.write(to: temporaryURL, options: .atomic)
     }
 
     nonisolated func liveDetachedTemporaryPaths() async -> Set<String> {
-        livePaths
+        lock.withLock { livePaths }
     }
+
+    nonisolated func cancelDetachedDownloads(stems: Set<String>?) {
+        lock.withLock {
+            guard let stems else {
+                livePaths.removeAll()
+                failuresByStem.removeAll()
+                return
+            }
+            for stem in stems {
+                removeLivePaths(stem: stem)
+                failuresByStem[stem] = nil
+            }
+        }
+    }
+
+    nonisolated func takeDetachedFailure(stem: String) -> (any Error)? {
+        lock.withLock { failuresByStem.removeValue(forKey: stem) }
+    }
+
+    private func removeLivePaths(stem: String) {
+        livePaths = livePaths.filter { !URL(filePath: $0).lastPathComponent.hasPrefix("\(stem)-") }
+    }
+}
+
+enum DetachedDownloadRemoval: CaseIterable, Sendable {
+    case cancel
+    case delete
+    case deleteAll
+    case restart
+    case nuke
 }

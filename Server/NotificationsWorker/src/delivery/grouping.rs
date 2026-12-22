@@ -7,6 +7,7 @@ use super::{
 };
 use crate::database::slice_d::{self as storage, Operation};
 use serde::Deserialize;
+use serde_json::Value;
 
 #[derive(Deserialize)]
 struct Member {
@@ -16,6 +17,11 @@ struct Member {
     expires_at: i64,
 }
 use worker::{Env, Result};
+
+/// Installations one queue message may handle. Each costs five storage calls
+/// and at most three wakeups, so a full batch of ten messages stays below 1,000
+/// subrequests, and one storage connection is open at a time.
+const RECIPIENTS_PER_MESSAGE: usize = 10;
 
 pub async fn page(db: &crate::database::Authority, env: &Env, event_id: &str) -> Result<bool> {
     let Some(release) = storage::execute(
@@ -31,7 +37,6 @@ pub async fn page(db: &crate::database::Authority, env: &Env, event_id: &str) ->
     let key = string(&release, "presentation_key");
     let feed = string(&release, "feed_id");
     let epoch = int(&release, "owner_epoch");
-    let t = now();
     if storage::execute(
         db,
         Operation::ReadUnreadyBurst {
@@ -54,6 +59,28 @@ pub async fn page(db: &crate::database::Authority, env: &Env, event_id: &str) ->
     )
     .await?
     .count();
+    for handled in 0..RECIPIENTS_PER_MESSAGE {
+        // A later installation starts only while its own failure could still be
+        // recorded; the durable cursor resumes the rest from the next message.
+        if handled > 0 && !db.handler_budget_left() {
+            break;
+        }
+        if !recipient(db, env, &release).await? {
+            return Ok(true);
+        }
+    }
+    let _ = recovery::enqueue(env, "EVENT_QUEUE", "feed_polling", event_id, 1).await;
+    Ok(true)
+}
+
+/// Groups the burst for the one installation after its cursor, under a lease of
+/// its own that the same transaction releases. False when nothing is left for
+/// this message: the burst is complete, fenced or held by another invocation.
+async fn recipient(db: &crate::database::Authority, env: &Env, release: &Value) -> Result<bool> {
+    let key = string(release, "presentation_key");
+    let feed = string(release, "feed_id");
+    let epoch = int(release, "owner_epoch");
+    let t = now();
     let lease = id();
     if storage::execute(
         db,
@@ -67,7 +94,7 @@ pub async fn page(db: &crate::database::Authority, env: &Env, event_id: &str) ->
     .count()
         == 0
     {
-        return Ok(true);
+        return Ok(false);
     }
     let result = async {
         let burst = storage::execute(
@@ -81,7 +108,7 @@ pub async fn page(db: &crate::database::Authority, env: &Env, event_id: &str) ->
         .first()
         .expect("claimed burst");
         let cursor = string(&burst, "cursor");
-        // One installation per invocation bounds the large-burst transaction.
+        // One installation per transaction bounds the large-burst transaction.
         let recipient = storage::execute(
             db,
             Operation::ReadBurstRecipient {
@@ -102,7 +129,7 @@ pub async fn page(db: &crate::database::Authority, env: &Env, event_id: &str) ->
                 },
             )
             .await?;
-            return Ok(true);
+            return Ok(false);
         };
         let install = string(&recipient, "install_id");
         let generation = int(&recipient, "generation");
@@ -155,7 +182,7 @@ pub async fn page(db: &crate::database::Authority, env: &Env, event_id: &str) ->
                 let group = if members.len() > 3 {
                     let environment = lane(env);
                     let mut parts =
-                        vec!["group-v1", &environment, string(&release, "observation_id")];
+                        vec!["group-v1", &environment, string(release, "observation_id")];
                     parts.extend(ids.iter().copied());
                     wire::hash(&parts)
                 } else {
@@ -214,7 +241,6 @@ pub async fn page(db: &crate::database::Authority, env: &Env, event_id: &str) ->
             )
             .await;
         }
-        let _ = recovery::enqueue(env, "EVENT_QUEUE", "feed_polling", event_id, 1).await;
         Ok(true)
     }
     .await;

@@ -20,6 +20,7 @@ struct OpenCastRootLifecycleModifier: ViewModifier {
     private static let postNowPlayingDismissMaintenanceDelay: TimeInterval = 0.75
     private static let foregroundSyncedDataRefreshInterval: Duration = .seconds(60)
 
+    let initialSetupGate: InitialSetupGate
     let performInitialSetup: () async -> Void
     let shouldRunForegroundMaintenance: () -> Bool
     let refreshImportedData: () async -> Void
@@ -170,11 +171,20 @@ struct OpenCastRootLifecycleModifier: ViewModifier {
         hasPendingForegroundMaintenance = false
         hasPendingConnectivityRefresh = false
         foregroundMaintenanceTask?.cancel()
-        appModel.library.refreshProgressRecords(modelContext: modelContext)
-        appModel.refreshCurrentPlaybackSettings(modelContext: modelContext)
-        appModel.sweepPlayedDownloadsIfEnabled(modelContext: modelContext)
-        appModel.trimDownloadsToKeepLimits(modelContext: modelContext)
+        // Setup still under way does all four itself, once the stores load.
+        if initialSetupGate.isComplete {
+            appModel.library.refreshProgressRecords(modelContext: modelContext)
+            appModel.refreshCurrentPlaybackSettings(modelContext: modelContext)
+            appModel.sweepPlayedDownloadsIfEnabled(modelContext: modelContext)
+            appModel.trimDownloadsToKeepLimits(modelContext: modelContext)
+        }
         foregroundMaintenanceTask = Task {
+            // Setup loads and repairs the library: a second pass beside it
+            // would repeat both and supersede its load.
+            await initialSetupGate.wait()
+            guard !Task.isCancelled else {
+                return
+            }
             // Only the reload + duplicate-repair pass is gated; the cheaper,
             // internally throttled refreshes below always run on activation.
             if shouldRunForegroundMaintenance() {

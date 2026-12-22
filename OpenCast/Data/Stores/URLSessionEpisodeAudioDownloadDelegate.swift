@@ -256,7 +256,8 @@ nonisolated final class URLSessionEpisodeAudioDownloadDelegate: NSObject, URLSes
             entityTag: response.headerValue("etag"),
             lastModified: response.headerValue("last-modified"),
             suggestedFilename: suggestedFilename,
-            mimeType: response.mimeType
+            // Without the header Foundation guesses a type, which can be text for real audio.
+            mimeType: response.headerValue("content-type") == nil ? nil : response.mimeType
         )
     }
 

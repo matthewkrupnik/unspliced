@@ -12,6 +12,7 @@ nonisolated enum EpisodeDownloadAudioFormat: String, Sendable {
     private static let headerByteCount = 16
     private static let postTagWindowByteCount = 4_096
     private static let maximumLeadingTagCount = 4
+    private static let webPageProbeByteCount = 1_024
 
     private static let formatsByMIMEType: [String: Self] = [
         "audio/mpeg": .mp3,
@@ -104,6 +105,45 @@ nonisolated enum EpisodeDownloadAudioFormat: String, Sendable {
             return sniff(offset == 0 ? window : window.drop { $0 == 0 })
         }
         return nil
+    }
+
+    /// Throws `notAudio` for an empty file, a web page, or a response declared as text or JSON.
+    /// Bytes that prove audio win over the declared type: some servers label audio `text/plain`.
+    /// Pass a nil `mimeType` when the response is no longer known.
+    static func validate(fileAt url: URL, mimeType: String?) throws {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer {
+            try? handle.close()
+        }
+        let head = try handle.read(upToCount: webPageProbeByteCount) ?? Data()
+        guard !head.isEmpty else {
+            throw EpisodeDownloadError.notAudio
+        }
+        guard sniff(fileAt: url) == nil, id3TagByteCount(head) == nil else {
+            return
+        }
+        if isTextMIMEType(mimeType) || isWebPage(head) {
+            throw EpisodeDownloadError.notAudio
+        }
+    }
+
+    private static func isTextMIMEType(_ mimeType: String?) -> Bool {
+        guard let essence = mimeType?.split(separator: ";").first?
+            .trimmingCharacters(in: .whitespaces).lowercased()
+        else {
+            return false
+        }
+        return essence.hasPrefix("text/")
+            || essence == "application/json"
+            || essence.hasSuffix("+json")
+            || essence == "application/xhtml+xml"
+    }
+
+    private static func isWebPage(_ head: Data) -> Bool {
+        let text = String(decoding: head, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}")))
+            .lowercased()
+        return text.hasPrefix("<") && (text.contains("<!doctype html") || text.contains("<html"))
     }
 
     /// The whole length of a well-formed ID3v2 tag at the start of `header`:

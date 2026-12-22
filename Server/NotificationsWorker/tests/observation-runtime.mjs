@@ -257,6 +257,26 @@ try{
   for(let i=0;i<4;i++)await queue('event',routed);
   assert.equal((await first("SELECT COUNT(*) AS n FROM n_delivery WHERE interest_key=? AND install_id='matched-304'",feed)).n,1);
   console.log('PASS matched 304 supplies per-interest prior absence');
+  await newFeed('fanout-page');for(let i=0;i<25;i++)await subscribe(`fan-${String(i).padStart(2,'0')}`,now);
+  etag='"fanout-page-new"';items=[item('baseline'),item('fanned',now+clock-60)];await command('scan');await drain();await command('outbox');
+  routed=(await first('SELECT event_id FROM n_episode_release WHERE feed_id=?',feed)).event_id;
+  const page=async(status=200)=>{const response=await mf.dispatchFetch('https://runtime.example.com/queue',{method:'POST',body:JSON.stringify({queue:'opencast-notification-event-development',message:{schema_version:1,environment:'development',source:'feed_polling',id:routed,generation:1}})});assert.equal(response.status,status,await response.text());return (await(await mf.dispatchFetch('https://runtime.example.com/traces')).json()).findLast(trace=>trace.path==='/queue').queue_messages??0;};
+  const fanned=async()=>({...(await first('SELECT COUNT(*) AS n,COUNT(DISTINCT install_id) AS installs FROM n_delivery WHERE interest_key=?',feed)),...(await first('SELECT cursor,complete,failures FROM n_burst WHERE feed_id=?',feed))});
+  assert.equal(await page(),11,'ten delivery wakeups and one continuation');
+  assert.deepEqual(await fanned(),{n:10,installs:10,cursor:'fan-09',complete:0,failures:0});
+  // The fifth installation's transaction fails: the four before it stay, and
+  // after the backoff the next message resumes at that installation.
+  storage.testStorage('notifications-observation-runtime')({op:'arm',kind:'statement',action:'fail-in-place',match:'WITH p AS (SELECT $1::text AS presentation',skip:4});
+  assert.equal(await page(500),4);
+  assert.deepEqual(await fanned(),{n:14,installs:14,cursor:'fan-13',complete:0,failures:1});
+  clock+=301;await mf.dispatchFetch('https://runtime.example.com/clock',{method:'POST',body:String(clock)});
+  assert.equal(await page(),11);assert.deepEqual(await fanned(),{n:24,installs:24,cursor:'fan-23',complete:0,failures:0});
+  assert.equal(await page(),2,'the last two installations, then no continuation');
+  assert.deepEqual(await fanned(),{n:26,installs:26,cursor:'local',complete:1,failures:0});
+  assert.equal(await page(),0);assert.equal((await fanned()).n,26);
+  assert.equal((await first('SELECT COUNT(*) AS n FROM n_delivery_member WHERE event_id=?',routed)).n,26);
+  assert.equal((await first('SELECT fanout_complete FROM n_event WHERE event_id=?',routed)).fanout_complete,1);
+  console.log('PASS one message fans out ten installations, resumes after a mid-page failure and completes exactly once');
   const review=await reviewRegressions({mf,db,now,item,hash,newFeed,command,drain,run,first,queue,subscribe,
     feed:()=>feed, clock:()=>clock,
     setClock:async value=>{clock=value;await mf.dispatchFetch('https://runtime.example.com/clock',{method:'POST',body:String(clock)});},

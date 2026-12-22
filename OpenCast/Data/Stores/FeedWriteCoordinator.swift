@@ -288,8 +288,8 @@ final class FeedWriteCoordinator {
         }
     }
 
-    /// Commits only when its fetch of the new URL succeeds. A refresh flow passes its captured
-    /// `generation`.
+    /// Commits only when its fetch of the new URL succeeds, and returns without migrating when the
+    /// old subscription is gone. A refresh flow passes its captured `generation`.
     func migrateSubscription(
         from oldFeedURLString: String,
         toFeedURL newFeedURL: URL,
@@ -314,11 +314,10 @@ final class FeedWriteCoordinator {
             return
         }
 
-        let allSubscriptions = try modelContext.fetch(FetchDescriptor<SubscriptionRecord>())
-        let oldSubscriptionRecords = allSubscriptions.filter { record in
+        let subscriptionsBeforeWrite = try modelContext.fetch(FetchDescriptor<SubscriptionRecord>())
+        guard subscriptionsBeforeWrite.contains(where: { record in
             URLCanonicalizer.canonicalString(forRawString: record.feedURL) == oldCanonicalFeedURL
-        }
-        guard let template = oldSubscriptionRecords.first else {
+        }) else {
             return
         }
 
@@ -341,6 +340,22 @@ final class FeedWriteCoordinator {
             try await localCache.deleteCache(forPodcastID: newCanonicalFeedURL)
             throw error
         }
+        // Fetched after the last suspension: an unsubscribe during the awaits deletes these records.
+        let allSubscriptions = try modelContext.fetch(FetchDescriptor<SubscriptionRecord>())
+        let oldSubscriptionRecords = allSubscriptions.filter { record in
+            URLCanonicalizer.canonicalString(forRawString: record.feedURL) == oldCanonicalFeedURL
+        }
+        let hasNewSubscription = allSubscriptions.contains { record in
+            URLCanonicalizer.canonicalString(forRawString: record.feedURL) == newCanonicalFeedURL
+        }
+        guard let template = oldSubscriptionRecords.first else {
+            // The show was unsubscribed meanwhile, so nothing migrates; a subscription to the new
+            // URL owns the cache just written.
+            if !hasNewSubscription {
+                try await localCache.deleteCache(forPodcastID: newCanonicalFeedURL)
+            }
+            return
+        }
         try commitIdentityMigration {
             try EpisodeIdentityMigrationApplier.apply(
                 matches,
@@ -360,9 +375,6 @@ final class FeedWriteCoordinator {
             modelContext.insert(
                 SyncTombstoneRecord(scope: .subscription, feedURL: oldCanonicalFeedURL, deletedAt: deletedAt)
             )
-            let hasNewSubscription = allSubscriptions.contains { record in
-                URLCanonicalizer.canonicalString(forRawString: record.feedURL) == newCanonicalFeedURL
-            }
             let migrationSkipSettings = PodcastPlaybackSkipSettings.greatestValid(
                 in: oldSubscriptionRecords.map {
                     PodcastPlaybackSkipSettings(

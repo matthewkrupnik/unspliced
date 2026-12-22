@@ -8,6 +8,9 @@ nonisolated struct EpisodeAdAnalysisRunState: Codable, Sendable, Equatable {
     var replayIdentity: String?
     var failure: OpenCastAdAnalysisFailure?
     var failureCode: String?
+    /// Set only when the AdAnalysisWorker produced `failure`: the app's own revision at that time,
+    /// because the worker's current one is never known in advance.
+    var serviceFailureRevision: String?
     var previousAnalysisPath: String?
 
     @concurrent

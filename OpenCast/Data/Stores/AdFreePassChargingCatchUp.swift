@@ -30,7 +30,7 @@ final class AdFreePassChargingCatchUp {
 
     private static let logger = Logger(subsystem: "mk.lan.opencast", category: "ChargingCatchUp")
 
-    private let scheduler: any ChargingCatchUpScheduling
+    var scheduler: any ChargingCatchUpScheduling
     private var hasRegistered = false
     private var handle: (any ChargingCatchUpTaskHandle)?
     private var launchSequence = 0

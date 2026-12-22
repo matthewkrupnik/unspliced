@@ -86,6 +86,31 @@ fn chunk_boundaries_preserve_every_episode_and_metadata() {
 }
 
 #[test]
+fn image_and_text_input_metadata_never_replace_the_channels_own() {
+    let own = "<title>Example Show</title><link>https://example.com/show</link>";
+    let nested = "<image><url>https://example.com/art.jpg</url><title>Logo</title><link>https://example.com/logo</link></image><textInput><title>Search</title><name>q</name><link>https://example.com/search</link></textInput>";
+    let item = "<item><guid>1</guid><title>One</title></item>";
+    for channel in [format!("{own}{nested}"), format!("{nested}{own}")] {
+        let xml = format!("<rss><channel>{channel}{item}</channel></rss>");
+        let feed = parse_rss(&xml, FEED_URL).unwrap();
+        assert_eq!(feed.title, "Example Show");
+        assert_eq!(
+            feed.website_url.as_deref(),
+            Some("https://example.com/show")
+        );
+        assert_eq!(
+            feed.artwork_url.as_deref(),
+            Some("https://example.com/art.jpg")
+        );
+        compare(&xml, 7);
+    }
+    let xml = format!("<rss><channel>{nested}{item}</channel></rss>");
+    let feed = parse_rss(&xml, FEED_URL).unwrap();
+    assert_eq!(feed.title, FEED_URL);
+    assert_eq!(feed.website_url, None);
+}
+
+#[test]
 fn long_notification_text_preserves_fingerprint_boundaries() {
     for tail in [" x", "    x", "       ", "🧪&amp;after", "🧪🧪after"] {
         let notes = format!("{}{}", "a".repeat(16 * 1024 - 1), tail);

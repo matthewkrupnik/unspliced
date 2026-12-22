@@ -3,7 +3,9 @@ use super::{
     wire::{int, string, Event},
 };
 use crate::database::slice_d::{self as storage, Operation};
-use crate::{apns, deadline::fetch_with_deadline, feed_stream::FeedFetchCancellation};
+use crate::{
+    apns, deadline::fetch_with_deadline, feed_stream::FeedFetchCancellation, polling::dispatch,
+};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -18,6 +20,8 @@ pub async fn deliver(
 ) -> Result<()> {
     let t = now();
     let lease = id();
+    // The reason, when this attempt is the one that paused the circuit.
+    let mut paused = None;
     let result = async {
     let switch = if source == "feed_polling" {
         "episode_send"
@@ -40,7 +44,7 @@ pub async fn deliver(
     let Some(environment) =
         apns::ApnsEnvironment::parse(&apns_environment).filter(|_| !bundle.is_empty())
     else {
-        pause(db, "configuration").await?;
+        paused = pause(db, "configuration").await?;
         return Ok(());
     };
     storage::execute(db,Operation::ClaimDelivery {delivery:delivery_id.into(),generation,source:source.into(),now:t,lease:lease.clone(),control:switch.into()}).await?;
@@ -128,7 +132,7 @@ pub async fn deliver(
     let fetcher = match crate::service_binding::service(env, "APNS_CERT") {
         Ok(f) => f,
         Err(_) => {
-            pause(db, "binding_missing").await?;
+            paused = pause(db, "binding_missing").await?;
             return finish(
                 db,
                 delivery_id,
@@ -170,7 +174,7 @@ pub async fn deliver(
                         | "MissingProviderToken"
                 ) =>
         {
-            pause(db, "credentials").await?;
+            paused = pause(db, "credentials").await?;
             ("pending", "credentials", 300)
         }
         Some(o)
@@ -238,9 +242,16 @@ pub async fn deliver(
     )
     .await
     }.await;
-    if result.is_err() {
-        super::recovery::failed(db, "delivery", source, delivery_id, &lease).await?;
+    let recorded = if result.is_err() {
+        super::recovery::failed(db, "delivery", source, delivery_id, &lease).await
+    } else {
+        Ok(())
+    };
+    // Last: a slow webhook must not spend the time the delivery's writes need.
+    if let Some(reason) = paused {
+        alert_paused(env, reason).await;
     }
+    recorded?;
     result
 }
 
@@ -252,8 +263,13 @@ fn backoff(attempt: i64) -> i64 {
         _ => 300,
     }
 }
-async fn pause(db: &crate::database::Authority, reason: &str) -> Result<()> {
-    storage::execute(
+/// Pauses every push. Returns the reason only to the attempt that found the
+/// circuit open: the first pause keeps its reason and time.
+async fn pause(
+    db: &crate::database::Authority,
+    reason: &'static str,
+) -> Result<Option<&'static str>> {
+    let changed = storage::execute(
         db,
         Operation::PauseCircuit {
             reason: reason.to_owned(),
@@ -263,7 +279,31 @@ async fn pause(db: &crate::database::Authority, reason: &str) -> Result<()> {
     .await?
     .count();
     worker::console_error!("notification apns circuit paused: {}", reason);
-    Ok(())
+    Ok((changed > 0).then_some(reason))
+}
+/// Pages the operator through the polling alerts' webhook. Best effort: the
+/// pause is already durable and no webhook failure reaches the caller.
+pub(crate) async fn alert_paused(env: &Env, reason: &str) {
+    let Some(target) = dispatch::alert_target(env) else {
+        return;
+    };
+    let lane = lane(env);
+    let draft = dispatch::AlertDraft::CircuitPaused {
+        lane: &lane,
+        reason,
+        at: now(),
+    };
+    // Include the response body in this deadline as well as the request.
+    let sent = fetch_with_deadline(
+        dispatch::send_alert(&target, draft),
+        Delay::from(Duration::from_secs(10)),
+        worker::Error::RustError("circuit_alert_timeout".into()),
+    )
+    .await;
+    worker::console_log!(
+        "{}",
+        json!({"event":"apns_circuit_alert","reason":reason,"delivered":sent.is_ok_and(|reply| reply.delivered)})
+    );
 }
 async fn finish(
     db: &crate::database::Authority,
@@ -359,22 +399,23 @@ pub(crate) async fn attempt(
 
 /// The existing diagnostic endpoint keeps its public response shape while using
 /// the same kill switch, circuit and token-version rules as durable delivery.
+/// Also returns the reason when this attempt paused the circuit; the caller
+/// alerts after its own writes.
 pub(crate) async fn diagnostic(
     db: &crate::database::Authority,
     env: &Env,
     install: &str,
     token_hash: &str,
     request: apns::PushRequest,
-) -> Result<Option<Outcome>> {
+) -> Result<(Option<Outcome>, Option<&'static str>)> {
     let fetcher = match crate::service_binding::service(env, "APNS_CERT") {
         Ok(f) => f,
         Err(_) => {
-            pause(db, "binding_missing").await?;
-            return Ok(None);
+            return Ok((None, pause(db, "binding_missing").await?));
         }
     };
     if !crate::database::permitted(env, db, "diagnostic_send").await? {
-        return Ok(None);
+        return Ok((None, None));
     }
     let Some(endpoint) = storage::execute(
         db,
@@ -385,12 +426,13 @@ pub(crate) async fn diagnostic(
     )
     .await?
     .first() else {
-        return Ok(None);
+        return Ok((None, None));
     };
+    let mut paused = None;
     let outcome = attempt(fetcher, request).await;
     if let Some(o) = &outcome {
         if o.status == 403 {
-            pause(db, "credentials").await?;
+            paused = pause(db, "credentials").await?;
         }
         if o.status == 410
             || (o.status == 400
@@ -421,5 +463,5 @@ pub(crate) async fn diagnostic(
             .count();
         }
     }
-    Ok(outcome)
+    Ok((outcome, paused))
 }

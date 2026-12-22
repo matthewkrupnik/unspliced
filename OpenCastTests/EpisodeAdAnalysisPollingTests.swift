@@ -336,7 +336,147 @@ struct EpisodeAdAnalysisPollingTests {
         ) == nil)
     }
 
-    @Test("Cancelling quiet polling leaves the accepted record for the next launch")
+    @Test("A listener's cancel of a resumed worker job settles its record, and the next launch does not poll it")
+    func listenerCancelDuringPollingSettlesRecord() async throws {
+        let fixture = try makeDrainFixture(episodeID: "drain-listener-cancel", pollSteps: [.suspend, .completed])
+        fixture.store.load(modelContext: fixture.context)
+        #expect(await fixture.client.waitForPollCount(1))
+
+        fixture.store.cancelActiveRun(reason: .listener)
+
+        #expect(await waitUntil(fixture.store) { !fixture.store.hasActiveJob })
+        #expect(fixture.store.record(for: fixture.episodeID) == nil)
+
+        let relaunched = makeStore(client: fixture.client, directory: fixture.directory)
+        relaunched.load(modelContext: fixture.context)
+        #expect(!relaunched.hasActiveJob)
+        #expect(relaunched.record(for: fixture.episodeID) == nil)
+        #expect(await fixture.client.pollCount() == 1)
+    }
+
+    @Test("A re-tap after cancelling a worker run asks for the same job, which the worker answers without running it twice")
+    func retapAfterCancelRejoinsWorkerJob() async throws {
+        let fixture = try makeServiceFixture(
+            episodeID: "service-cancel-retap",
+            submit: .accepted,
+            pollSteps: [.suspend, .completed]
+        )
+        let episodeID = fixture.transcript.episodeID
+        fixture.store.startAnalysis(transcript: fixture.transcript, modelContext: fixture.context)
+        #expect(await fixture.client.waitForPollCount(1))
+        fixture.store.cancelActiveRun(reason: .listener)
+        #expect(await waitUntil(fixture.store) { !fixture.store.hasActiveJob })
+        #expect(fixture.store.record(for: episodeID) == nil)
+
+        fixture.store.startAnalysis(transcript: fixture.transcript, modelContext: fixture.context)
+
+        #expect(await waitUntil(fixture.store) {
+            !fixture.store.hasActiveJob && fixture.store.record(for: episodeID)?.state == .completed
+        })
+        let requests = await fixture.client.submittedRequests()
+        #expect(requests.count == 2)
+        #expect(Set(requests.map(\.transcript.fingerprint)).count == 1)
+        let polled = await fixture.client.polledJobIDs()
+        #expect(polled.count == 2)
+        #expect(Set(polled).count == 1)
+    }
+
+    @Test("A worker's validation failure pauses automatic retries until the input, the app or its policy changes")
+    func serviceValidationFailurePausesAutomaticReplay() async throws {
+        let fixture = try makeServiceFixture(
+            episodeID: "service-replay",
+            submit: .http(statusCode: 422, code: "ad_analysis_incomplete", failure: .workerValidation),
+            pollSteps: []
+        )
+        let store = fixture.store
+        let transcript = fixture.transcript
+        #expect(OpenCastAdAnalysisFailure.workerValidation.policyRevision != fixture.environment.adDetectionPolicyRevision)
+        store.startAnalysis(transcript: transcript, modelContext: fixture.context)
+        #expect(await waitUntil(store) {
+            !store.hasActiveJob && store.record(for: transcript.episodeID)?.state == .failed
+        })
+
+        // Twice: a blocked replay must not lose what blocks the next one.
+        for _ in 0..<2 {
+            store.load(modelContext: fixture.context)
+            #expect(try await store.automaticReplayError(for: transcript) != nil)
+            store.startAnalysis(transcript: transcript, retryFailed: false, modelContext: fixture.context)
+            #expect(await waitUntil(store) { !store.hasActiveJob })
+            #expect(await fixture.client.submittedRequests().count == 1)
+        }
+
+        var changed = transcript
+        changed.sourceFileSHA256 = "different-recording"
+        #expect(try await store.automaticReplayError(for: changed) == nil)
+        let revision = fixture.environment.adDetectionPolicyRevision
+        fixture.environment.adDetectionPolicyRevision = "a-later-revision"
+        #expect(try await store.automaticReplayError(for: transcript) == nil)
+        fixture.environment.adDetectionPolicyRevision = revision
+        #expect(try await store.automaticReplayError(for: transcript) != nil)
+
+        // An app update allows one automatic retry, then pauses again.
+        store.appVersion = "a later build"
+        #expect(try await store.automaticReplayError(for: transcript) == nil)
+        store.startAnalysis(transcript: transcript, retryFailed: false, modelContext: fixture.context)
+        #expect(await waitUntil(store) { !store.hasActiveJob })
+        #expect(await fixture.client.submittedRequests().count == 2)
+        #expect(try await store.automaticReplayError(for: transcript) != nil)
+
+        // The listener's own retry always goes out.
+        store.startAnalysis(transcript: transcript, modelContext: fixture.context)
+        #expect(await waitUntil(store) { !store.hasActiveJob })
+        #expect(await fixture.client.submittedRequests().count == 3)
+    }
+
+    @Test("A worker failure an earlier build stored gets one automatic retry, then pauses")
+    func earlierBuildServiceFailureRetriesOnce() async throws {
+        let fixture = try makeServiceFixture(
+            episodeID: "service-replay-earlier-build",
+            submit: .http(statusCode: 422, code: "ad_analysis_incomplete", failure: .workerValidation),
+            pollSteps: []
+        )
+        let store = fixture.store
+        let transcript = fixture.transcript
+        let files = EpisodeAdAnalysisFileStore(baseDirectory: fixture.directory)
+        let identity = try await EpisodeAdAnalysisRunState.inputIdentity(transcript)
+        // The file as an earlier build wrote it, without the route.
+        let stored = try JSONDecoder().decode(EpisodeAdAnalysisRunState.self, from: Data("""
+        {
+          "transcriptFingerprint": "",
+          "replayIdentity": "\(identity)",
+          "failure": {
+            "category": "validation_exhausted",
+            "retry_disposition": "explicit_retry",
+            "policy_revision": "worker-revision"
+          },
+          "failureCode": "ad_analysis_incomplete"
+        }
+        """.utf8))
+        try files.writeRunState(stored, episodeID: transcript.episodeID)
+        #expect(try await store.automaticReplayError(for: transcript) == nil)
+
+        store.startAnalysis(transcript: transcript, retryFailed: false, modelContext: fixture.context)
+        #expect(await waitUntil(store) {
+            !store.hasActiveJob && store.record(for: transcript.episodeID)?.state == .failed
+        })
+        #expect(await fixture.client.submittedRequests().count == 1)
+        #expect(try await store.automaticReplayError(for: transcript) != nil)
+    }
+
+    @Test("A validation failure of a worker job resumed at launch pauses automatic retries too")
+    func resumedJobValidationFailurePausesAutomaticReplay() async throws {
+        let fixture = try makeDrainFixture(
+            episodeID: "drain-replay",
+            pollSteps: [.http(statusCode: 422, code: "ad_analysis_incomplete", failure: .workerValidation)]
+        )
+        fixture.store.load(modelContext: fixture.context)
+        #expect(await waitUntil(fixture.store) {
+            !fixture.store.hasActiveJob && fixture.store.record(for: fixture.episodeID)?.state == .failed
+        })
+        #expect(try await fixture.store.automaticReplayError(for: fixture.transcript) != nil)
+    }
+
+    @Test("An expiry during quiet polling leaves the accepted record for the next launch")
     func cancellationDuringPollingLeavesResumableRecord() async throws {
         let fixture = try makeDrainFixture(
             episodeID: "drain-cancel",
@@ -350,7 +490,7 @@ struct EpisodeAdAnalysisPollingTests {
         #expect(acceptedRecord.state == .running)
         #expect(acceptedRecord.jobAcceptedAt != nil)
 
-        fixture.store.cancelActiveRun(reason: .listener)
+        fixture.store.cancelActiveRun(reason: .expiration)
 
         #expect(await waitUntil(fixture.store) { !fixture.store.hasActiveJob })
         let cancelledRecord = try #require(fixture.store.record(for: fixture.episodeID))
@@ -579,6 +719,7 @@ struct EpisodeAdAnalysisPollingTests {
 
     private struct ServiceFixture {
         let context: ModelContext
+        let directory: URL
         let transcript: EpisodeTranscriptDocument
         let client: SubmittingEpisodeAdAnalysisClient
         let environment: ScriptedAdAnalysisRunEnvironment
@@ -600,7 +741,7 @@ struct EpisodeAdAnalysisPollingTests {
         let environment = ScriptedAdAnalysisRunEnvironment()
         environment.route = route
         let store = makeStore(client: client, directory: directory, environment: environment)
-        return ServiceFixture(context: context, transcript: transcript, client: client, environment: environment, store: store)
+        return ServiceFixture(context: context, directory: directory, transcript: transcript, client: client, environment: environment, store: store)
     }
 
     private func makeStore(
@@ -792,6 +933,11 @@ private extension OpenCastAdAnalysisFailure {
         category: .transientTransport,
         retryDisposition: .boundedRetry
     )
+    static let workerValidation = OpenCastAdAnalysisFailure(
+        category: .validationExhausted,
+        retryDisposition: .explicitRetry,
+        policyRevision: "worker-revision"
+    )
 }
 
 private actor PollingEpisodeAdAnalysisClient: EpisodeAdAnalysisClient {
@@ -901,7 +1047,7 @@ private actor PollingEpisodeAdAnalysisClient: EpisodeAdAnalysisClient {
 private enum SubmitStep: Sendable {
     case completed
     case accepted
-    case http(statusCode: Int, code: String)
+    case http(statusCode: Int, code: String, failure: OpenCastAdAnalysisFailure? = nil)
 }
 
 /// A configured worker: scripted submits, polls answered by the polling client.
@@ -924,8 +1070,8 @@ private actor SubmittingEpisodeAdAnalysisClient: EpisodeAdAnalysisClient {
             return .completed(PollingEpisodeAdAnalysisClient.response(kind: .hostReadAd))
         case .accepted:
             return .accepted(jobID: "a3.20261020b.\(request.transcript.fingerprint)", pollAfter: 0)
-        case .http(let statusCode, let code):
-            throw EpisodeAdAnalysisHTTPError(statusCode: statusCode, code: code, detail: nil)
+        case .http(let statusCode, let code, let failure):
+            throw EpisodeAdAnalysisHTTPError(statusCode: statusCode, code: code, detail: nil, failure: failure)
         }
     }
 
@@ -939,6 +1085,10 @@ private actor SubmittingEpisodeAdAnalysisClient: EpisodeAdAnalysisClient {
 
     func pollCount() async -> Int {
         await polls.pollCount()
+    }
+
+    func waitForPollCount(_ expectedCount: Int) async -> Bool {
+        await polls.waitForPollCount(expectedCount)
     }
 
     func polledJobIDs() async -> [String] {

@@ -457,7 +457,7 @@ struct EpisodeAdAnalysisStoreTests {
         #expect(environment.runs.replies(runID: dispatched.id).isEmpty)
     }
 
-    @Test("A listener's cancel ends the run record cancelled, and the next launch does not resume it")
+    @Test("A listener's cancel ends the run record cancelled and leaves the episode ready, and the next launch does not resume it")
     func listenerCancelEndsRunRecord() async throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)
         let context = ModelContext(container)
@@ -477,17 +477,51 @@ struct EpisodeAdAnalysisStoreTests {
         let run = try #require(environment.latestRun)
         #expect(run.state == .cancelled)
         #expect(run.outcomeCode == "cancelled")
-        #expect(store.record(for: transcript.episodeID)?.state == .running)
+        #expect(store.record(for: transcript.episodeID) == nil)
+        guard case .ready = store.jobState(for: transcript) else {
+            Issue.record("A cancelled analysis must be ready to start again.")
+            return
+        }
 
         let relaunched = makeStore(fileStore: EpisodeAdAnalysisFileStore(baseDirectory: directory), environment: environment)
         relaunched.load(modelContext: context)
 
-        let record = try #require(relaunched.record(for: transcript.episodeID))
-        #expect(record.state == .failed)
-        #expect(record.failureKind == .interrupted)
+        #expect(relaunched.record(for: transcript.episodeID) == nil)
         #expect(!relaunched.hasActiveJob)
         #expect(environment.resolvedRunIDs == [nil])
         #expect(environment.sends.count == 1)
+    }
+
+    @Test("A listener's cancel of a rerun restores the analysis it was replacing")
+    func listenerCancelRestoresPreviousAnalysis() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let environment = ScriptedAdAnalysisRunEnvironment()
+        let store = makeStore(
+            fileStore: EpisodeAdAnalysisFileStore(baseDirectory: try makeTemporaryDirectory()),
+            environment: environment
+        )
+        let transcript = makeTranscriptDocument(episodeID: "ad-cancel-rerun")
+        await startAndWait(store: store, transcript: transcript, modelContext: context)
+        let original = try #require(store.document(for: transcript.episodeID))
+        let sends = environment.sends.count
+
+        environment.answer = .hold
+        store.startAnalysis(transcript: transcript, modelContext: context)
+        #expect(await waitUntil { environment.sends.count == sends + 1 })
+        #expect(store.record(for: transcript.episodeID)?.state == .running)
+        store.cancelActiveRun(reason: .listener)
+        #expect(await waitUntil { !store.hasActiveJob })
+
+        let record = try #require(store.record(for: transcript.episodeID))
+        #expect(record.state == .completed)
+        #expect(record.failureKind == nil)
+        #expect(record.errorMessage == nil)
+        #expect(store.document(for: transcript.episodeID) == original)
+        guard case .completed(_, isStale: false) = store.jobState(for: transcript) else {
+            Issue.record("The restored analysis must still be current.")
+            return
+        }
     }
 
     @Test("A run whose card expired resumes at the next launch under its id even after its declared runtime changed, sending only the windows it had not answered")

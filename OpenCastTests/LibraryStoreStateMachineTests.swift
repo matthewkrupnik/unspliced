@@ -626,6 +626,41 @@ struct LibraryStoreStateMachineTests {
         #expect(store.syncedStoreSelfSaveCount == 0)
     }
 
+    /// Another device's unsubscribe reaches this one as a deleted subscription row; the show's
+    /// cache and validators stay, so a conditional request would answer "not modified".
+    @Test("subscribeBatch restores an unchanged feed another device removed")
+    func subscribeBatchRestoresUnchangedFeedRemovedElsewhere() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let feedURL = "https://example.com/batch-unchanged.xml"
+        let validators = FeedValidators(entityTag: "\"unchanged\"", bodyHash: "unchanged-hash")
+        let service = ConditionalFeedService(
+            snapshot: makeSnapshot(feedURL: feedURL, episodeID: "batch-unchanged-episode"),
+            validators: validators
+        )
+        let cache = SQLiteLocalLibraryCacheStore.inMemory()
+        let store = LibraryStore(feedService: service, localCache: cache)
+        await store.load(modelContext: context)
+        _ = try await store.subscribeBatch(to: [feedURL], modelContext: context)
+
+        let subscription = try #require(context.fetch(FetchDescriptor<SubscriptionRecord>()).first)
+        context.delete(subscription)
+        try context.save()
+        _ = try store.reloadSyncedUserData(modelContext: context)
+        #expect(store.subscriptions.isEmpty)
+        #expect(try await cache.feedValidators(forPodcastID: feedURL) == validators)
+
+        let result = try await store.subscribeBatch(to: [feedURL], modelContext: context)
+
+        #expect(result.failures.isEmpty)
+        #expect(result.subscribedFeedURLStrings == [feedURL])
+        #expect(try context.fetch(FetchDescriptor<SubscriptionRecord>()).map(\.feedURL) == [feedURL])
+
+        // An ordinary refresh stays conditional.
+        await store.refresh(feedURL: feedURL, modelContext: context)
+        #expect(await service.requestedValidators == [nil, nil, validators])
+    }
+
     // MARK: - Credit inventory
 
     @Test("Each crediting operation advances syncedStoreSelfSaveCount exactly once")
@@ -781,6 +816,27 @@ struct LibraryStoreStateMachineTests {
             pixelHeight: 8,
             rgbData: rgbData
         ))
+    }
+}
+
+/// Answers "not modified" to a request that carries its validators, as a real host does.
+private actor ConditionalFeedService: FeedService {
+    private let snapshot: FeedSnapshot
+    private let validators: FeedValidators
+    private(set) var requestedValidators: [FeedValidators?] = []
+
+    init(snapshot: FeedSnapshot, validators: FeedValidators) {
+        self.snapshot = snapshot
+        self.validators = validators
+    }
+
+    func fetchFeed(at url: URL) async throws -> FeedSnapshot {
+        snapshot
+    }
+
+    func fetchFeedOutcome(at url: URL, validators requested: FeedValidators?) async throws -> FeedFetchOutcome {
+        requestedValidators.append(requested)
+        return FeedFetchOutcome(snapshot: requested == validators ? nil : snapshot, validators: validators)
     }
 }
 

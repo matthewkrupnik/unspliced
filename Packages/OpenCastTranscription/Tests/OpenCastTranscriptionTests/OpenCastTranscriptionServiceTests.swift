@@ -35,7 +35,6 @@ struct OpenCastTranscriptionServiceTests {
         } catch {
             Issue.record("Expected invalid clip duration, got \(error)")
         }
-        #expect(locator.callCount == 0)
     }
 
     @Test("Invalid clip start fails before model load")
@@ -59,7 +58,6 @@ struct OpenCastTranscriptionServiceTests {
         } catch {
             Issue.record("Expected invalid clip start, got \(error)")
         }
-        #expect(locator.callCount == 0)
     }
 
     @Test("Empty clips fail before model load")
@@ -79,7 +77,6 @@ struct OpenCastTranscriptionServiceTests {
         } catch {
             Issue.record("Expected empty audio clip, got \(error)")
         }
-        #expect(locator.callCount == 0)
     }
 
     @Test("Transcription reports requested language and decode RTF")

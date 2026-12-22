@@ -218,6 +218,37 @@ struct SmartSpeedPlaybackTests {
         #expect(!events.contains { $0.contains("smart speed swap resumed") })
     }
 
+    @Test("The trimmed copy's chapters are read from the file, on the episode clock")
+    func trimmedCopyKeepsEmbeddedChapters() async throws {
+        try await AVFoundationPlaybackTestGate.acquire()
+        defer { AVFoundationPlaybackTestGate.release() }
+        // A copy, because the pauses are saved beside the audio.
+        let url = URL.temporaryDirectory.appending(path: "chaptered-\(UUID().uuidString).mp3")
+        try FileManager.default.copyItem(
+            at: URL(filePath: #filePath).deletingLastPathComponent().appending(path: "Fixtures/ChapteredSilence.mp3"),
+            to: url
+        )
+        defer { Self.remove(url) }
+        let controller = AVFoundationPlaybackController()
+        defer { controller.unload() }
+        var events: [String] = []
+        controller.setEventLogHandler { events.append($0) }
+        controller.setSmartSpeedEnabled(true)
+        var current = episode(duration: nil)
+        current.audioURL = url
+        try controller.load(current)
+        try await waitUntil { events.contains { $0.contains("smart speed trimmed") } }
+        #expect(controller.currentItemForTesting?.asset is AVComposition)
+
+        let trimmed = try await controller.loadCurrentItemChapters()
+        #expect(trimmed.map(\.title) == ["Intro", "Middle", "Outro"])
+        #expect(trimmed.map(\.startTime) == [0, 1, 2])
+
+        controller.setSmartSpeedEnabled(false)
+        let untrimmed = try await controller.loadCurrentItemChapters()
+        #expect(untrimmed == trimmed)
+    }
+
     @Test("Streams play unchanged")
     func streamsAreNotTrimmed() async throws {
         let controller = AVFoundationPlaybackController()

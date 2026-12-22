@@ -42,4 +42,8 @@ struct RemoteTranscriptionModelInstaller: TranscriptionModelInstalling {
     func deleteRetiredModels() throws {
         try installStore.deleteRetiredModels()
     }
+
+    func deleteAbandonedInstalls() async {
+        await installStore.deleteAbandonedStagingDirectories()
+    }
 }

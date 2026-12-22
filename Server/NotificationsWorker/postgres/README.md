@@ -37,6 +37,12 @@ After owner-only role creation, apply in this order:
     while the trigger function still writes it or any row is unexpired.
 11. `migrations/0008_index_snapshot_feed.sql` adds `n_snapshot_feed`, an index
     on `n_snapshot(feed_id)`.
+12. `migrations/0009_index_event_retirement.sql` adds the four indexes event
+    retirement and pruning need: `n_delivery_event` on
+    `n_delivery(source,event_id)`, `n_delivery_interest` on
+    `n_delivery(interest_key)`, `n_group_member_event` on
+    `n_group_member(source,event_id)` and `n_event_terminal` on
+    `n_event(terminal_at)`.
 
 The local comparison roles are `opencast_slice_a` and `opencast_slice_b`.
 Give them the fixture search path
@@ -62,8 +68,9 @@ read-only role schema usage and SELECT on every application table, which the
 cutover tool's `manifest-target` requires. After the grant files come the
 later owner migrations, in order: `migrations/0005_retire_five_minute_polling.sql`,
 `migrations/0006_retire_legacy_bridge_hydration.sql`,
-`migrations/0007_drop_legacy_bridge.sql`, then
-`migrations/0008_index_snapshot_feed.sql`. Objects are created
+`migrations/0007_drop_legacy_bridge.sql`,
+`migrations/0008_index_snapshot_feed.sql`, then
+`migrations/0009_index_event_retirement.sql`. Objects are created
 as the owner; any default privileges the host grants to the runtime role are
 re-established only after this sequence, so the installed tables carry
 exactly these grants.
@@ -96,7 +103,22 @@ no writer, while the file's plain build would hold a SHARE lock on
 `n_snapshot` that every writer waits on. A concurrent build that fails leaves
 an invalid index of that name (`pg_index.indisvalid` false), which is dropped
 with `DROP INDEX CONCURRENTLY` before another try; the same statement undoes a
-valid one. A fresh install applies all of them in the order above; so does the
+valid one.
+`migrations/0009_index_event_retirement.sql` follows the same rules: no identity
+digest moves, so every build that binds before it binds after it and the other
+way round, and on a live database its four indexes are built one at a time, as
+the owner and outside a transaction, instead of from the file:
+
+```sql
+CREATE INDEX CONCURRENTLY n_delivery_event ON opencast.n_delivery(source,event_id);
+CREATE INDEX CONCURRENTLY n_delivery_interest ON opencast.n_delivery(interest_key);
+CREATE INDEX CONCURRENTLY n_group_member_event ON opencast.n_group_member(source,event_id);
+CREATE INDEX CONCURRENTLY n_event_terminal ON opencast.n_event(terminal_at);
+```
+
+Build them before deploying the Worker release that ships 0009: its retirement
+statement only stops scanning `n_delivery` once `n_delivery_event` exists. A
+fresh install applies all of them in the order above; so does the
 local topology's template.
 
 Local topology: `local/local-postgres.sh up` runs one PostgreSQL 18.7 container
@@ -147,7 +169,7 @@ integer CHECKs, JSON stays exact text with `IS JSON` only where the frozen
 schema requires validity, and nullable lease-pair checks remain. Primary keys
 are non-null logical identities in PostgreSQL; callers already supply them. No sequences or new interest/feed FK.
 The 44 explicit indexes preserve access-path intent, including partial uniqueness;
-0008 adds a 45th, `n_snapshot_feed`, which D1 never had.
+0008 adds a 45th, `n_snapshot_feed`, and 0009 four more, which D1 never had.
 
 Every runtime write must lock the singleton `n_poll_dispatch` row first, before
 application rows; dependent statements follow with a fresh statement snapshot.

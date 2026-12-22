@@ -78,18 +78,42 @@ public struct DefaultFeedService: FeedService {
         validators: FeedValidators?,
         intent: FeedPreparationIntent
     ) async throws -> PreparedFeedOutcome {
+        try await FeedPreparationGate.transfers.acquire(intent: intent)
+        do {
+            let result = try await prepareAdmittedFeed(at: url, validators: validators, intent: intent)
+            await FeedPreparationGate.transfers.release()
+            return result
+        } catch {
+            await FeedPreparationGate.transfers.release()
+            throw error
+        }
+    }
+
+    private func parseAdmittedFeed(
+        _ result: OpenCastHTTPFileResult,
+        feedURL: URL,
+        intent: FeedPreparationIntent
+    ) async throws -> PreparedFeed {
         try await FeedPreparationGate.shared.acquire(intent: intent)
         do {
-            let result = try await prepareAdmittedFeed(at: url, validators: validators)
+            let feed = try await parser.prepare(
+                fileURL: result.fileURL,
+                feedURL: feedURL,
+                transferIssue: result.incompleteReason
+            )
             await FeedPreparationGate.shared.release()
-            return result
+            return feed
         } catch {
             await FeedPreparationGate.shared.release()
             throw error
         }
     }
 
-    private func prepareAdmittedFeed(at url: URL, validators: FeedValidators?) async throws -> PreparedFeedOutcome {
+    private func prepareAdmittedFeed(
+        at url: URL,
+        validators: FeedValidators?,
+        intent: FeedPreparationIntent
+    ) async throws -> PreparedFeedOutcome {
         // Owned validators are the only feed cache; no full-body URLCache.
         var request: URLRequest
         if let validators, validators.hasConditionalHeaders {
@@ -139,7 +163,7 @@ public struct DefaultFeedService: FeedService {
             )
         }
 
-        let feed = try await parser.prepare(fileURL: result.fileURL, feedURL: url, transferIssue: result.incompleteReason)
+        let feed = try await parseAdmittedFeed(result, feedURL: url, intent: intent)
         return PreparedFeedOutcome(feed: feed, finalURL: result.response.url,
                                    validators: feed.completeness.isComplete ? responseValidators : nil)
     }

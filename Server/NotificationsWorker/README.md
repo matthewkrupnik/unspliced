@@ -86,10 +86,10 @@ psql "<schema owner connection>" \
 
 Storage is PostgreSQL 16 or later with UTF8 server encoding; the Worker reaches
 it through a Hyperdrive configuration bound as `DB`. As the schema owner, apply
-every migration in `postgres/migrations/` (`0001` through `0008`) and the grant
+every migration in `postgres/migrations/` (`0001` through `0009`) and the grant
 files to one runtime role, in the single-runtime-role order of
 [`postgres/README.md`](postgres/README.md): the grant files interleave with
-`0001` through `0004`, and `0005` through `0008` come last. Create the
+`0001` through `0004`, and `0005` through `0009` come last. Create the
 Hyperdrive configuration with the runtime role's credentials, never the
 owner's, and put its ID in the lane's `[[hyperdrive]]` block. FeedPollingWorker
 binds its own `DB` to the same database.
@@ -269,6 +269,49 @@ There is no per-upload rate limit; the five-device cap still applies.
 - `feed_subscriptions.updated_at` means "changed, or last confirmed by a sync",
   so it can trail an install's latest sync by up to a day.
   `app_attest_keys.last_used_at` is the exact last authenticated request.
+
+## APNs circuit recovery
+
+One credential or configuration failure pauses the `apns` row of `n_circuit`,
+and with it every push on the lane, episode, job and diagnostic. Nothing resumes
+it automatically: only an operator can tell that the cause is fixed. The attempt
+that pauses it sends one alert, titled `Push notifications paused (<lane>)`,
+through the webhook the [polling alerts](../FeedPollingWorker/README.md#operator-alerts)
+use. That needs `ALERT_WEBHOOK_URL`, `ALERT_CREDENTIAL` and `ALERT_RECIPIENT` set
+on this Worker too; without them, or if the webhook fails, the only signs are the
+`notification apns circuit paused` error log and `circuit` in the per-minute
+`notification_reconciliation` log line.
+
+1. Check it, as the schema owner or the read-only role:
+
+   ```sql
+   SELECT paused, reason, to_timestamp(updated_at) AS since
+   FROM opencast.n_circuit WHERE lane = 'apns';
+   ```
+
+2. Fix the cause that `reason` names, and deploy it:
+   - `credentials`: APNs answered 403 or rejected the certificate. Check that the
+     `APNS_CERT` certificate is unexpired, unrevoked and issued for
+     `APPLE_BUNDLE_ID`; the `notification_apns_send` log line has the exact
+     `apns_reason`.
+   - `binding_missing`: the deployed version has no `APNS_CERT` binding.
+   - `configuration`: `APNS_ENVIRONMENT` or `APPLE_BUNDLE_ID` is missing or
+     invalid.
+3. Resume, as the schema owner. It takes the maintenance gate first, as every
+   write does:
+
+   ```sql
+   BEGIN;
+   SELECT 1/COUNT(*) FROM (SELECT id FROM opencast.n_poll_dispatch WHERE id = 1 FOR UPDATE) AS gate;
+   UPDATE opencast.n_circuit
+   SET paused = 0, reason = NULL, updated_at = extract(epoch FROM now())::bigint
+   WHERE lane = 'apns' AND paused = 1;
+   COMMIT;
+   ```
+
+4. Run the check again after a few minutes. The one-minute cron re-enqueues the
+   waiting deliveries; those that expired while paused are not sent. If the cause
+   remains, the next attempt pauses the circuit and alerts again.
 
 ## Client rendering
 

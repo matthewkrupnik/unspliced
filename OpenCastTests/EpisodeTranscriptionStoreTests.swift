@@ -619,6 +619,85 @@ struct EpisodeTranscriptionStoreTests {
         ).isEmpty)
     }
 
+    @Test("Deleting downloads that leave no partial transcript re-reads no saved transcript")
+    func deletingDownloadsWithoutPartialsDoesNotReconcile() async throws {
+        let readGate = DocumentGate()
+        let harness = try makeReplacementHarness(
+            episodeID: "delete-without-partial",
+            documentReadGate: readGate
+        )
+        harness.store.episodeSearchIndexStore = SQLiteLocalLibraryCacheStore.inMemory()
+        await harness.store.waitForEpisodeSearchIndexSync()
+        let readsBeforeDeletion = readGate.readCount(of: harness.priorRelativePath)
+        #expect(readsBeforeDeletion > 0)
+
+        for _ in 0..<3 {
+            harness.store.handleDownloadDeletion(
+                harness.downloadRecord,
+                localFileURL: harness.audioURL,
+                modelContext: harness.context
+            )
+            await harness.store.waitForEpisodeSearchIndexSync()
+        }
+
+        #expect(readGate.readCount(of: harness.priorRelativePath) == readsBeforeDeletion)
+        #expect(harness.store.record(for: harness.episodeID)?.state == .completed)
+    }
+
+    @Test("Reconciliations requested behind a running one become one that sees the latest records and serves every waiter")
+    func queuedReconciliationsBecomeOne() async throws {
+        let readGate = DocumentGate()
+        let harness = try makeReplacementHarness(
+            episodeID: "merge-reconciliations",
+            documentReadGate: readGate
+        )
+        let store = harness.store
+        let cache = SQLiteLocalLibraryCacheStore.inMemory()
+        let feeds = ["departing": "https://example.com/departing.xml", "later": "https://example.com/later.xml"]
+        for (episodeID, podcastID) in feeds {
+            try await seedFeed(cache: cache, podcastID: podcastID, episodeID: episodeID, title: episodeID)
+        }
+
+        readGate.arm()
+        store.episodeSearchIndexStore = cache
+        #expect(await waitUntil { readGate.heldRelativePath == harness.priorRelativePath })
+
+        // Behind the held pass: a reconciliation with a waiter, a replace, and
+        // a deletion's reconciliation, which takes the first one's place.
+        let departing = try insertCompletedTranscript(
+            episodeID: "departing",
+            podcastID: try #require(feeds["departing"]),
+            text: "A heliopause transcript about to be deleted.",
+            fileStore: harness.fileStore,
+            modelContext: harness.context
+        )
+        store.load(modelContext: harness.context)
+        let waiter = Task { await store.waitForEpisodeSearchIndexSync() }
+        for _ in 0..<5 {
+            await Task.yield()
+        }
+        try await store.importCompletedTranscript(departing, modelContext: harness.context)
+        _ = try insertCompletedTranscript(
+            episodeID: "later",
+            podcastID: try #require(feeds["later"]),
+            text: "A heliopause transcript added while indexing.",
+            fileStore: harness.fileStore,
+            modelContext: harness.context
+        )
+        store.deleteTranscript(episodeID: "departing", modelContext: harness.context)
+
+        readGate.release()
+        await waiter.value
+
+        #expect(readGate.readCount(of: harness.priorRelativePath) == 2)
+        let hits = try await cache.searchEpisodes(EpisodeSearchIndexRequest(
+            query: "heliopause transcript",
+            mode: .fullText,
+            activePodcastIDs: Set(feeds.values)
+        ))
+        #expect(hits.map(\.episodeID) == ["later"])
+    }
+
     private func seedFeed(
         cache: SQLiteLocalLibraryCacheStore,
         podcastID: String,
@@ -3408,6 +3487,11 @@ nonisolated private final class DocumentGate: @unchecked Sendable {
     private var isArmed = false
     private var heldPath: String?
     private var heldContinuation: CheckedContinuation<Void, Never>?
+    private var reachedPaths: [String] = []
+
+    func readCount(of relativePath: String) -> Int {
+        lock.withLock { reachedPaths.count { $0 == relativePath } }
+    }
 
     var heldRelativePath: String? {
         lock.withLock { heldPath }
@@ -3430,6 +3514,7 @@ nonisolated private final class DocumentGate: @unchecked Sendable {
     func hold(_ relativePath: String) async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let holds = lock.withLock { () -> Bool in
+                reachedPaths.append(relativePath)
                 guard isArmed else {
                     return false
                 }

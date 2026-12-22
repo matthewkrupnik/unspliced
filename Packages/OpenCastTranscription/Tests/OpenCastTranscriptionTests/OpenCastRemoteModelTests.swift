@@ -290,6 +290,32 @@ struct OpenCastRemoteModelTests {
         #expect(stagingValues.isExcludedFromBackup == true)
     }
 
+    @Test("Cleanup deletes staging directories of earlier processes and spares this one's and installed models")
+    func cleanupDeletesOnlyAbandonedStagingDirectories() async throws {
+        let root = temporaryInstallRoot()
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+        let store = OpenCastWhisperModelInstallStore(rootDirectory: root)
+        // The flat layout earlier releases staged into, and another process's group.
+        let flat = root.appending(path: ".staging").appending(path: UUID().uuidString)
+        let grouped = root.appending(path: ".staging").appending(path: UUID().uuidString)
+        let installed = root.appending(path: OpenCastWhisperModel.parakeetV2.rawValue)
+        for directory in [flat.appending(path: "model"), grouped.appending(path: UUID().uuidString), installed] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try Data("partial".utf8).write(to: directory.appending(path: "weights.bin"))
+        }
+        let inUse = try store.makeStagingDirectory()
+        try Data("partial".utf8).write(to: inUse.appending(path: "weights.bin"))
+
+        await store.deleteAbandonedStagingDirectories()
+
+        #expect(!FileManager.default.fileExists(atPath: flat.path))
+        #expect(!FileManager.default.fileExists(atPath: grouped.path))
+        #expect(FileManager.default.fileExists(atPath: inUse.appending(path: "weights.bin").path))
+        #expect(FileManager.default.fileExists(atPath: installed.appending(path: "weights.bin").path))
+    }
+
     @Test("Installer rejects corrupt fixture bytes")
     func installerRejectsCorruptFixtureBytes() async throws {
         let fixture = try RemoteModelFixture()

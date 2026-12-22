@@ -12,6 +12,30 @@ struct ForegroundMaintenanceGateTests {
         #expect(gate.shouldRunMaintenancePass(now: .now))
     }
 
+    @Test("Launch setup counts as the first pass")
+    func initialSetupCountsAsFirstPass() {
+        var gate = ForegroundMaintenanceGate()
+        let completedAt = Date.now
+
+        gate.recordInitialSetup(at: completedAt)
+
+        #expect(!gate.shouldRunMaintenancePass(now: completedAt.addingTimeInterval(1)))
+        #expect(gate.shouldRunMaintenancePass(
+            now: completedAt.addingTimeInterval(ForegroundMaintenanceGate.stalenessCeiling)
+        ))
+    }
+
+    @Test("A remote change during launch setup still runs the full pass")
+    func remoteChangeDuringInitialSetupRunsFullPass() {
+        var gate = ForegroundMaintenanceGate()
+        let completedAt = Date.now
+
+        gate.recordRemoteChange()
+        gate.recordInitialSetup(at: completedAt)
+
+        #expect(gate.shouldRunMaintenancePass(now: completedAt.addingTimeInterval(1)))
+    }
+
     @Test("Re-activation after a non-self remote change runs the full pass")
     func remoteChangeForcesFullPass() {
         var gate = ForegroundMaintenanceGate()

@@ -2,7 +2,11 @@ import Foundation
 
 /// Cancelling a queued task removes it without consuming an admission slot.
 actor FeedPreparationGate {
+    /// Bounds parsing and staging, the memory- and CPU-heavy part. Never held across a request.
     static let shared = FeedPreparationGate()
+    /// Bounds open requests and the downloaded files waiting to be parsed. Wide enough that a
+    /// full-width refresh (4) stuck on slow hosts leaves room for interactive requests.
+    static let transfers = FeedPreparationGate(limit: 8)
     private static let maximumInteractiveBurst = 3
 
     private struct Waiter {
@@ -14,15 +18,17 @@ actor FeedPreparationGate {
     private var active = 0
     private var waiters: [Waiter] = []
     private var consecutiveInteractiveAdmissions = 0
+    private let limit: Int
     private let handoffCheckpoint: (@Sendable () async -> Void)?
 
-    init(handoffCheckpoint: (@Sendable () async -> Void)? = nil) {
+    init(limit: Int = 2, handoffCheckpoint: (@Sendable () async -> Void)? = nil) {
+        self.limit = limit
         self.handoffCheckpoint = handoffCheckpoint
     }
 
     func acquire(intent: FeedPreparationIntent = .interactive) async throws {
         try Task.checkCancellation()
-        if active < 2 {
+        if active < limit {
             active += 1
             recordAdmission(intent)
             return

@@ -66,6 +66,8 @@ final class EpisodeTranscriptionStore {
     /// A superset of the episodes the search index may hold.
     @ObservationIgnored private var searchIndexCandidateEpisodeIDs: Set<String> = []
     @ObservationIgnored private var episodeSearchIndexSyncTask: Task<Void, Never>?
+    /// The one queued reconciliation that has not started; an earlier one it replaced does nothing.
+    @ObservationIgnored private var pendingSearchIndexReconciliationID: UUID?
     @ObservationIgnored private var lastProgressPublicationByEpisodeID: [String: Date] = [:]
     @ObservationIgnored var onEpisodeStateChanged: ((String) -> Void)?
     @ObservationIgnored var onAppleSpeechRunInterrupted: ((_ episodeID: String, _ restoredPriorTranscript: Bool) -> Void)?
@@ -1851,8 +1853,8 @@ final class EpisodeTranscriptionStore {
         }
         if !records.isEmpty {
             try modelContext.save()
+            try reload(modelContext: modelContext)
         }
-        try reload(modelContext: modelContext)
         notifyEpisodeStateChanged(episodeID)
     }
 
@@ -1946,7 +1948,13 @@ final class EpisodeTranscriptionStore {
     }
 
     func waitForEpisodeSearchIndexSync() async {
-        await episodeSearchIndexSyncTask?.value
+        // The awaited tail may be a reconciliation that a later one replaced meanwhile.
+        while let task = episodeSearchIndexSyncTask {
+            await task.value
+            if task == episodeSearchIndexSyncTask {
+                return
+            }
+        }
     }
 
     private func scheduleEpisodeSearchIndexUpdate(
@@ -2025,29 +2033,15 @@ final class EpisodeTranscriptionStore {
         guard let store = episodeSearchIndexStore, hasAuthoritativeRecords else {
             return
         }
-        var snapshotsByEpisodeID: [String: EpisodeSearchIndexDocumentSnapshot] = [:]
-        for record in records {
-            if let snapshot = searchIndexSnapshot(for: record),
-               snapshotsByEpisodeID[snapshot.episodeID] == nil {
-                snapshotsByEpisodeID[snapshot.episodeID] = snapshot
-            }
-        }
-        if let priorCompletedTranscriptSnapshot,
-           let relativePath =
-            priorCompletedTranscriptSnapshot.transcriptRelativePath,
-           snapshotsByEpisodeID[priorCompletedTranscriptSnapshot.episodeID] == nil {
-            snapshotsByEpisodeID[priorCompletedTranscriptSnapshot.episodeID] =
-                EpisodeSearchIndexDocumentSnapshot(
-                    episodeID: priorCompletedTranscriptSnapshot.episodeID,
-                    relativePath: relativePath
-                )
-        }
-        let snapshots = snapshotsByEpisodeID.values.sorted {
-            $0.episodeID < $1.episodeID
-        }
-        searchIndexCandidateEpisodeIDs = Set(snapshotsByEpisodeID.keys)
+        searchIndexCandidateEpisodeIDs = Set(searchIndexSnapshots().map(\.episodeID))
+        // The newest request runs, not the oldest: operations queued in between must precede it.
+        let reconciliationID = UUID()
+        pendingSearchIndexReconciliationID = reconciliationID
         let fileStore = fileStore
-        enqueueEpisodeSearchIndexOperation {
+        enqueueEpisodeSearchIndexOperation { [weak self] in
+            guard let snapshots = await self?.beginSearchIndexReconciliation(reconciliationID) else {
+                return
+            }
             do {
                 try await store.prepareEpisodeSearchIndex()
                 var retainedEpisodeIDs: Set<String> = []
@@ -2072,6 +2066,42 @@ final class EpisodeTranscriptionStore {
                 // Search is derived and self-healing; never fail transcript
                 // loading, completion, or deletion because indexing failed.
             }
+        }
+    }
+
+    /// The transcripts to index as of now, or nil when a later reconciliation replaced this one.
+    private func beginSearchIndexReconciliation(
+        _ reconciliationID: UUID
+    ) -> [EpisodeSearchIndexDocumentSnapshot]? {
+        guard pendingSearchIndexReconciliationID == reconciliationID else {
+            return nil
+        }
+        pendingSearchIndexReconciliationID = nil
+        let snapshots = searchIndexSnapshots()
+        searchIndexCandidateEpisodeIDs.formUnion(snapshots.map(\.episodeID))
+        return snapshots
+    }
+
+    private func searchIndexSnapshots() -> [EpisodeSearchIndexDocumentSnapshot] {
+        var snapshotsByEpisodeID: [String: EpisodeSearchIndexDocumentSnapshot] = [:]
+        for record in records {
+            if let snapshot = searchIndexSnapshot(for: record),
+               snapshotsByEpisodeID[snapshot.episodeID] == nil {
+                snapshotsByEpisodeID[snapshot.episodeID] = snapshot
+            }
+        }
+        if let priorCompletedTranscriptSnapshot,
+           let relativePath =
+            priorCompletedTranscriptSnapshot.transcriptRelativePath,
+           snapshotsByEpisodeID[priorCompletedTranscriptSnapshot.episodeID] == nil {
+            snapshotsByEpisodeID[priorCompletedTranscriptSnapshot.episodeID] =
+                EpisodeSearchIndexDocumentSnapshot(
+                    episodeID: priorCompletedTranscriptSnapshot.episodeID,
+                    relativePath: relativePath
+                )
+        }
+        return snapshotsByEpisodeID.values.sorted {
+            $0.episodeID < $1.episodeID
         }
     }
 

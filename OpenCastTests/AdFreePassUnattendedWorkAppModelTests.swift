@@ -151,6 +151,57 @@ struct AdFreePassUnattendedWorkAppModelTests {
         #expect(record.errorMessage == nil)
     }
 
+    @Test("A charging expiration keeps the item at the head, starts nothing else, and keeps the rescheduled run", arguments: [false, true])
+    func chargingExpirationKeepsTheQueue(duringAnalysis: Bool) async throws {
+        let analysisEnvironment = ScriptedAdAnalysisRunEnvironment()
+        analysisEnvironment.answer = .hold
+        let fixture = try await makeFixture(
+            episodeID: "charging-expiry-\(duringAnalysis)",
+            analysisEnvironment: analysisEnvironment
+        )
+        let next = EpisodeListItemSnapshot.fixture(
+            episodeID: "charging-expiry-next-\(duringAnalysis)",
+            audioURL: "https://example.com/charging-expiry-next.mp3",
+            guid: "charging-expiry-next"
+        )
+        let scheduler = FakeChargingScheduler()
+        fixture.appModel.chargingCatchUp.scheduler = scheduler
+        fixture.appModel.registerChargingCatchUp(modelContext: fixture.context)
+        // The queue is filled here, not restored from a cold launch.
+        fixture.appModel.chargingCatchUp.startWork = {}
+        fixture.enqueue(origin: .auto)
+        #expect(await waitUntil { fixture.transcriber.requestCount == 1 })
+        fixture.enqueue(next, origin: .manual)
+        let queuedIDs = [fixture.episode.episodeID, next.episodeID]
+        #expect(await waitUntil { (try? fixture.persistedEpisodeIDs()) == queuedIDs })
+        let handle = FakeChargingHandle()
+        scheduler.launch(handle)
+        if duringAnalysis {
+            fixture.transcriber.finishHeldRun()
+            #expect(await waitUntil { analysisEnvironment.sends.count == 1 })
+        }
+
+        handle.expire()
+
+        #expect(await waitUntil { fixture.appModel.adFreePass.queueState != .running })
+        #expect(fixture.appModel.adFreePass.isQueuePausedForEnvironmentalInterrupt)
+        #expect(fixture.appModel.adFreePass.queueItems.map(\.episodeID) == queuedIDs)
+        #expect(try fixture.persistedEpisodeIDs() == queuedIDs)
+        #expect(fixture.appModel.adFreePass.drainOutcomes.isEmpty)
+        #expect(fixture.appModel.downloads.record(for: next.episodeID) == nil)
+        #expect(handle.completion == false)
+        #expect(scheduler.submitCount >= 1)
+        #expect(scheduler.cancelCount == 0)
+        if duringAnalysis {
+            #expect(await waitUntil { !fixture.appModel.adAnalyses.hasActiveJob })
+            #expect(analysisEnvironment.latestRun?.state == .expired)
+            #expect(fixture.appModel.adAnalyses.record(for: fixture.episode.episodeID)?.state == .running)
+        } else {
+            #expect(await waitUntil { !fixture.appModel.transcriptions.hasActiveJob })
+            #expect(fixture.appModel.transcriptions.record(for: fixture.episode.episodeID)?.state == .interrupted)
+        }
+    }
+
     @Test("A hold that ends an armed card still posts the paused notification, which answers the system's banner")
     func holdUnderAnArmedCardStillNotifies() async throws {
         let fixture = try await makeFixture(episodeID: "hold-under-card")
@@ -222,9 +273,15 @@ struct AdFreePassUnattendedWorkAppModelTests {
         let scheduler: FakeAdFreePassContinuedTaskScheduler
         let notificationCenter: FakeAdFreePassNotificationCenter
 
-        func enqueue(origin: AdFreePassQueueOrigin) {
+        func persistedEpisodeIDs() throws -> [String] {
+            try context.fetch(
+                FetchDescriptor<AdFreePassQueueItemRecord>(sortBy: [SortDescriptor(\.sequence)])
+            ).map(\.episodeID)
+        }
+
+        func enqueue(_ other: EpisodeListItemSnapshot? = nil, origin: AdFreePassQueueOrigin) {
             appModel.adFreePass.enqueue(
-                episode: episode,
+                episode: other ?? episode,
                 origin: origin,
                 downloads: appModel.downloads,
                 transcriptionModels: appModel.transcriptionModels,
@@ -245,7 +302,10 @@ struct AdFreePassUnattendedWorkAppModelTests {
         }
     }
 
-    private func makeFixture(episodeID: String) async throws -> Fixture {
+    private func makeFixture(
+        episodeID: String,
+        analysisEnvironment: ScriptedAdAnalysisRunEnvironment = ScriptedAdAnalysisRunEnvironment()
+    ) async throws -> Fixture {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)
         let context = ModelContext(container)
         let directory = FileManager.default.temporaryDirectory
@@ -262,7 +322,7 @@ struct AdFreePassUnattendedWorkAppModelTests {
         let adAnalyses = EpisodeAdAnalysisStore(
             client: UnpolledAdAnalysisClient(),
             fileStore: EpisodeAdAnalysisFileStore(baseDirectory: directory),
-            runEnvironment: ScriptedAdAnalysisRunEnvironment()
+            runEnvironment: analysisEnvironment
         )
         let scheduler = FakeAdFreePassContinuedTaskScheduler()
         let notificationCenter = FakeAdFreePassNotificationCenter()

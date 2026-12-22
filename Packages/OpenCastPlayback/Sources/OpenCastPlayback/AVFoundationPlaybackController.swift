@@ -328,8 +328,15 @@ public final class AVFoundationPlaybackController {
     }
 
     public func loadCurrentItemChapters() async throws -> [EpisodeChapter] {
-        guard let asset = player.currentItem?.asset else {
+        guard let playerItem = player.currentItem else {
             return []
+        }
+        // The trimmed copy carries only audio, so its chapters come from the file, whose times
+        // are already on the episode clock.
+        let asset: AVAsset = if currentSmartSpeedItem != nil, let currentItemSourceURL {
+            AVURLAsset(url: currentItemSourceURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        } else {
+            playerItem.asset
         }
         return try await AVAssetChapterReader.chapters(in: asset)
     }
@@ -730,6 +737,17 @@ public final class AVFoundationPlaybackController {
         }
 
         rearmExpiredSleepTimerIfNeeded(now: .now)
+
+        // Carries out a skip that waited because it would have finished the paused episode. A
+        // seek still in flight is evaluated when it lands, where a scrub's zone is left alone.
+        if !isSeekInFlight {
+            let revision = playbackIntentRevision
+            evaluateAutoSkip(previousPosition: nil, position: snapshot.position, cause: .playStart)
+            // Finishing can load and play the next episode before it returns.
+            guard isPlaybackRequested, playbackIntentRevision == revision else {
+                return
+            }
+        }
 
         guard !isAudioSessionActive else {
             requestPlaybackForCurrentItem()
@@ -2316,36 +2334,42 @@ public final class AVFoundationPlaybackController {
             return false
         }
 
-        performAutoSkip(command, from: position, measuredPosition: measuredPosition ?? position)
-        return true
+        return performAutoSkip(command, from: position, measuredPosition: measuredPosition ?? position)
     }
 
+    /// False when the skip waits for playback to start.
     private func performAutoSkip(
         _ command: PlaybackAdSkipPolicy.Command,
         from position: TimeInterval,
         measuredPosition: TimeInterval
-    ) {
+    ) -> Bool {
         guard snapshot.currentEpisode != nil else {
-            return
+            return true
         }
 
         switch command {
         case .skip(let target, let zoneID):
-            currentVoiceBoostTap?.reset()
-            autoSkipEventSequence += 1
-            lastAutoSkipEvent = PlaybackAutoSkipEvent(zoneID: zoneID, sequence: autoSkipEventSequence)
-            if episodeBoundaries.crossesOutro(
+            let reachesOutro = episodeBoundaries.crossesOutro(
                 from: position,
                 to: target,
                 duration: resolvedDuration()
-            ), let cutoff = episodeBoundaries.outroCutoff(duration: resolvedDuration())
-            {
+            )
+            // Finishing a paused episode would start the next one aloud, so `play()` evaluates
+            // the zone again.
+            guard isPlaybackRequested || !reachesOutro else {
+                playbackAdSkipPolicy.rearm()
+                return false
+            }
+            currentVoiceBoostTap?.reset()
+            autoSkipEventSequence += 1
+            lastAutoSkipEvent = PlaybackAutoSkipEvent(zoneID: zoneID, sequence: autoSkipEventSequence)
+            if reachesOutro, let cutoff = episodeBoundaries.outroCutoff(duration: resolvedDuration()) {
                 let cueOutcome = autoSkipCueURL == nil ? nil : PlaybackAutoSkipCueOutcome.none(.ending)
                 recordDiagnosticsEvent(
                     "auto-skip zone=\(zoneID) from=\(diagnosticsTime(measuredPosition)) reached outro=\(diagnosticsTime(cutoff))\(cueOutcome?.logSuffix ?? "")"
                 )
                 finishCurrentEpisode()
-                return
+                return true
             }
             // Decided before the seek is issued, played after it, so starting
             // the cue never holds up the jump.
@@ -2358,6 +2382,7 @@ public final class AVFoundationPlaybackController {
                 "auto-skip zone=\(zoneID) from=\(diagnosticsTime(measuredPosition)) to=\(diagnosticsTime(target))\(cueOutcome?.logSuffix ?? "")"
             )
             publishPlaybackState()
+            return true
         }
     }
 

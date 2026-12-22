@@ -263,9 +263,13 @@ fn apply_channel_value(
     stack: &[String],
     channel: &mut ChannelAccumulator,
 ) {
+    // <image> and <textInput> carry their own <title> and <link>.
+    let nested = stack
+        .iter()
+        .any(|element| element == "image" || element == "textinput");
     match name {
-        "title" => channel.title = Some(value.to_string()),
-        "link" => channel.website_url = Some(value.to_string()),
+        "title" if !nested => channel.title = Some(value.to_string()),
+        "link" if !nested => channel.website_url = Some(value.to_string()),
         "url" if stack.iter().any(|element| element == "image") => {
             channel.artwork_url = Some(value.to_string());
         }

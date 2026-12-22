@@ -190,6 +190,37 @@ struct PodcastAutoDownloadCoordinatorTests {
         #expect(fixture.network.callCount == 0)
     }
 
+    @Test("An automatic download carries the Wi-Fi Only rule to its transfer; the user's resume drops it", arguments: [true, false])
+    func automaticDownloadCarriesWiFiRule(requiresWiFi: Bool) async throws {
+        let fixture = try await AutoDownloadFixture.make(releaseDays: [1, 2, 3])
+        defer { fixture.tearDown() }
+        fixture.settings.setAutoDownloadsRequireWiFi(requiresWiFi, modelContext: fixture.context)
+
+        fixture.coordinator.enableAutoDownload(forPodcastID: fixture.feedURL, modelContext: fixture.context)
+        await fixture.coordinator.runPass(modelContext: fixture.context)
+        #expect(await waitUntil { fixture.downloader.requestCount == 1 })
+        #expect(fixture.downloader.unmeteredRequirements == [requiresWiFi])
+
+        fixture.downloads.pauseDownload(episodeID: fixture.id(2), modelContext: fixture.context)
+        try await fixture.downloads.waitForDownload(episodeID: fixture.id(2))
+        try #require(fixture.downloads.record(for: fixture.id(2))?.state == .paused)
+        fixture.downloads.resumeDownload(episodeID: fixture.id(2), modelContext: fixture.context)
+        #expect(await waitUntil { fixture.downloader.requestCount == 2 })
+        #expect(fixture.downloader.unmeteredRequirements == [requiresWiFi, false])
+    }
+
+    @Test("A download the user starts is not held to the Wi-Fi Only rule")
+    func manualDownloadIgnoresWiFiRule() async throws {
+        let fixture = try await AutoDownloadFixture.make(releaseDays: [1])
+        defer { fixture.tearDown() }
+        try #require(fixture.settings.autoDownloadsRequireWiFi)
+
+        fixture.downloads.startDownload(for: try #require(fixture.episode(0)), modelContext: fixture.context)
+
+        #expect(await waitUntil { fixture.downloader.requestCount == 1 })
+        #expect(fixture.downloader.unmeteredRequirements == [false])
+    }
+
     @Test("Passes with nothing new neither read the network nor start anything twice")
     func idlePassesAreIdempotent() async throws {
         let fixture = try await AutoDownloadFixture.make(releaseDays: [1, 2, 3])

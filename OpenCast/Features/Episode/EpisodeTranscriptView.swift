@@ -137,7 +137,7 @@ struct EpisodeTranscriptView: View {
               appModel.appleSpeechAssets.isTranscriberAvailable,
               appModel.transcriptions.record(for: episodeID)?.state == .completed,
               !appModel.transcriptions.hasActiveJob,
-              appModel.transcriptImprovement.phase == .idle,
+              !appModel.transcriptImprovement.isRunning,
               let downloadRecord = appModel.downloads.record(for: episodeID),
               downloadRecord.state == .completed,
               appModel.downloads.downloadedFileExists(for: downloadRecord)

@@ -222,6 +222,53 @@ struct LibraryStoreNukeRaceProbeTests {
         #expect(appModel.library.syncedStoreSelfSaveCount == creditsAfterNuke)
     }
 
+    @Test(
+        "An unsubscribe during a feed migration's cache write stays unsubscribed",
+        arguments: [false, true]
+    )
+    func unsubscribeDuringMigrationStaysUnsubscribed(isSubscribedToNewURL: Bool) async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let gates = LocalCacheGates()
+        let cache = GatedLocalLibraryCacheStore(base: SQLiteLocalLibraryCacheStore.inMemory(), gates: gates)
+        let feedService = ProbeFeedService(steps: [
+            .snapshot(Self.makeSnapshot(episodeID: "probe-episode-1")),
+            .snapshot(Self.makeSnapshot(feedURL: Self.migratedFeedURL, episodeID: "probe-episode-1-migrated"))
+        ])
+        let store = LibraryStore(feedService: feedService, localCache: cache)
+        await store.load(modelContext: context)
+        try await store.subscribe(to: Self.feedURL, modelContext: context)
+
+        await gates.armUpsert()
+        let migrateTask = Task { @MainActor in
+            try await store.migrateSubscription(
+                from: Self.feedURL,
+                toFeedURL: try #require(URL(string: Self.migratedFeedURL)),
+                modelContext: context
+            )
+        }
+        await gates.reachedUpsert.wait()
+
+        await store.unsubscribe(feedURL: Self.feedURL, modelContext: context)
+        if isSubscribedToNewURL {
+            context.insert(SubscriptionRecord(feedURL: Self.migratedFeedURL, title: "Subscribed Separately"))
+            try context.save()
+        }
+        let creditsAfterUnsubscribe = store.syncedStoreSelfSaveCount
+
+        await gates.upsertRelease.release()
+        try await migrateTask.value
+
+        let subscriptions = try context.fetch(FetchDescriptor<SubscriptionRecord>())
+        #expect(subscriptions.map(\.title) == (isSubscribedToNewURL ? ["Subscribed Separately"] : []))
+        // The unsubscribe's own tombstone only.
+        #expect(try context.fetch(FetchDescriptor<SyncTombstoneRecord>()).count == 1)
+        #expect(store.syncedStoreSelfSaveCount == creditsAfterUnsubscribe)
+        let migratedCache = try await cache.cachedEpisodes(forPodcastID: Self.migratedFeedURL)
+        #expect(migratedCache.map(\.episodeID) == (isSubscribedToNewURL ? ["probe-episode-1-migrated"] : []))
+        #expect(store.lastErrorMessage == nil)
+    }
+
     @Test("A refresh suspended inside upsert saves no synced rows after the write generation is invalidated")
     func refreshSuspendedInsideUpsertSavesNothingAfterInvalidation() async throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)

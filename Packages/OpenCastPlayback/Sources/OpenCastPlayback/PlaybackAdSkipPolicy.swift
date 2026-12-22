@@ -29,6 +29,11 @@ public nonisolated struct PlaybackAdSkipPolicy: Sendable, Equatable {
         self.isEnabled = isEnabled
     }
 
+    /// Undoes the disarm of a skip command that was not carried out.
+    mutating func rearm() {
+        disarmedZoneID = nil
+    }
+
     public mutating func evaluate(
         previousPosition: TimeInterval?,
         position: TimeInterval,

@@ -173,6 +173,11 @@ impl Authority {
             ..self.clone()
         }
     }
+    /// Whether a whole handler budget is left, so optional further work can
+    /// still finish, or record its own failure, before the deadline.
+    pub(crate) fn handler_budget_left(&self) -> bool {
+        Self::default_deadline(crate::polling::timing::now_ms()) <= self.deadline
+    }
     /// Post-phase bookkeeping shares the selection and remains inside the
     /// invocation's outer cap, independently of the work phase's cancellation.
     pub(crate) fn bookkeeping(&self, deadline: u64) -> Self {

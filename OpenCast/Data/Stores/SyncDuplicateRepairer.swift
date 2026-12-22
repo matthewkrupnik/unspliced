@@ -266,10 +266,11 @@ enum SyncDuplicateRepairer {
         let records = try modelContext.fetch(FetchDescriptor<EpisodeProgressRecord>())
         var survivors: [EpisodeProgressRecord] = []
         survivors.reserveCapacity(records.count)
+        var canonicalFeedURLs = CanonicalFeedURLMemo()
         for record in records {
             // Re-key before the tombstone check: a row under a raw feed-URL variant would
             // otherwise dodge every feed-scoped delete, tombstone and duplicate group.
-            var canonicalFeedURL = URLCanonicalizer.canonicalString(forRawString: record.podcastID)
+            var canonicalFeedURL = canonicalFeedURLs.canonicalString(forRawString: record.podcastID)
             if let claimedFeedURL = claimedFeedURLsByEpisodeID[record.episodeID],
                claimedFeedURL != canonicalFeedURL {
                 record.podcastID = claimedFeedURL
@@ -290,7 +291,7 @@ enum SyncDuplicateRepairer {
 
         let groups = Dictionary(grouping: survivors) { record in
             EpisodeKey(
-                canonicalFeedURL: URLCanonicalizer.canonicalString(forRawString: record.podcastID),
+                canonicalFeedURL: canonicalFeedURLs.canonicalString(forRawString: record.podcastID),
                 episodeID: record.episodeID
             )
         }
@@ -477,6 +478,23 @@ enum SyncDuplicateRepairer {
     struct EpisodeKey: Hashable {
         let canonicalFeedURL: String
         let episodeID: String
+    }
+}
+
+/// Parses each distinct raw feed URL once per pass; thousands of rows share a few.
+struct CanonicalFeedURLMemo {
+    // Keyed by bytes: `String` equality treats Unicode-equivalent spellings as one key, but they
+    // percent-encode to different URLs.
+    private var canonicalByRawBytes: [[UInt8]: String] = [:]
+
+    mutating func canonicalString(forRawString rawValue: String) -> String {
+        let key = Array(rawValue.utf8)
+        if let canonical = canonicalByRawBytes[key] {
+            return canonical
+        }
+        let canonical = URLCanonicalizer.canonicalString(forRawString: rawValue)
+        canonicalByRawBytes[key] = canonical
+        return canonical
     }
 }
 

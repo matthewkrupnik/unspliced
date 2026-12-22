@@ -514,6 +514,188 @@ struct EpisodeDownloadInfrastructureTests {
         #expect(probe(sha256: hash, excluding: [siblingPath]) == nil)
     }
 
+    @Test("Download validation rejects empty files, web pages and declared text, unless the bytes are audio")
+    func downloadValidation() throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appending(path: "validate.partial")
+        func isAccepted(_ data: Data, _ mimeType: String?) throws -> Bool {
+            try data.write(to: fileURL)
+            do {
+                try EpisodeDownloadAudioFormat.validate(fileAt: fileURL, mimeType: mimeType)
+                return true
+            } catch EpisodeDownloadError.notAudio {
+                return false
+            }
+        }
+        let audio = EpisodeDownloadAudioFixtures.taggedMP3
+        let webPage = Data("\u{FEFF}\n<!DOCTYPE html>\n<html><body>Sign in</body></html>".utf8)
+        let unrecognized = Data([0x12, 0x34, 0x56, 0x78])
+
+        #expect(try !isAccepted(Data(), "audio/mpeg"))
+        #expect(try !isAccepted(Data(), nil))
+        #expect(try !isAccepted(webPage, "text/html"))
+        #expect(try !isAccepted(webPage, nil))
+        #expect(try !isAccepted(webPage, "audio/mpeg"))
+        #expect(try !isAccepted(Data("Not found".utf8), "text/plain"))
+        #expect(try !isAccepted(Data("{\"error\":true}".utf8), "application/json"))
+        #expect(try !isAccepted(Data("{\"error\":true}".utf8), "application/problem+json"))
+
+        #expect(try isAccepted(audio, "text/plain"))
+        #expect(try isAccepted(audio, "text/html; charset=utf-8"))
+        #expect(try isAccepted(audio, nil))
+        #expect(try isAccepted(unrecognized, "application/octet-stream"))
+        #expect(try isAccepted(unrecognized, "audio/mpeg"))
+        #expect(try isAccepted(unrecognized, nil))
+    }
+
+    @Test("Both downloaders keep a transfer off expensive and constrained networks only when told to", arguments: [true, false])
+    func downloadersApplyUnmeteredRequirement(requiresUnmeteredNetwork: Bool) async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let background = makeBackgroundDownloader()
+        defer { background.session.invalidateAndCancel() }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [EpisodeDownloadTestURLProtocol.self]
+        let downloaders: [any EpisodeAudioDownloading] = [
+            URLSessionEpisodeAudioDownloader(configuration: configuration),
+            background,
+        ]
+
+        for downloader in downloaders {
+            EpisodeDownloadTestURLProtocol.configure(stubs: [
+                (statusCode: 200, headers: [:], body: EpisodeDownloadAudioFixtures.taggedMP3),
+            ])
+            try await downloader.download(
+                from: try #require(URL(string: "https://example.com/network.mp3")),
+                to: directory.appending(path: "network-\(UUID().uuidString).partial"),
+                resume: nil,
+                requiresUnmeteredNetwork: requiresUnmeteredNetwork,
+                onResponseMetadata: { _ in },
+                progress: { _, _ in }
+            )
+
+            let request = try #require(EpisodeDownloadTestURLProtocol.requests.first)
+            #expect(request.allowsExpensiveNetworkAccess == !requiresUnmeteredNetwork)
+            #expect(request.allowsConstrainedNetworkAccess == !requiresUnmeteredNetwork)
+        }
+    }
+
+    @Test("A detached download that gets a bad status or a web page reports its failure once and leaves no file")
+    func detachedFailureIsReported() async throws {
+        let fileStore = EpisodeDownloadFileStore(baseDirectory: try makeTemporaryDirectory())
+        defer { try? FileManager.default.removeItem(at: fileStore.baseDirectory) }
+        let webPage = Data("<html><body>Sign in</body></html>".utf8)
+        let cases: [(stub: EpisodeDownloadTestURLProtocol.Stub, error: EpisodeDownloadError)] = [
+            ((statusCode: 503, headers: [:], body: Data("busy".utf8)), .invalidHTTPStatus(503)),
+            ((statusCode: 200, headers: ["Content-Type": "text/html"], body: webPage), .notAudio),
+        ]
+
+        for (stub, error) in cases {
+            let downloader = makeBackgroundDownloader()
+            defer { downloader.session.invalidateAndCancel() }
+            let reports = HandlerCallCounter()
+            downloader.setOrphanFinishedHandler { reports.count += 1 }
+            EpisodeDownloadTestURLProtocol.configure(stubs: [stub])
+
+            try startDetachedDownload(episodeID: "detached", fileStore: fileStore, on: downloader)
+
+            #expect(await waitUntil { reports.count == 1 })
+            #expect(downloader.takeDetachedFailure(stem: "other") == nil)
+            #expect(downloader.takeDetachedFailure(stem: "detached")?.localizedDescription == error.localizedDescription)
+            #expect(downloader.takeDetachedFailure(stem: "detached") == nil)
+            #expect(try fileStore.finishedBackgroundDownloadURL(episodeID: "detached") == nil)
+        }
+    }
+
+    @Test("A detached download of audio labeled as text still leaves its finished file")
+    func detachedAudioLabeledTextFinishes() async throws {
+        let fileStore = EpisodeDownloadFileStore(baseDirectory: try makeTemporaryDirectory())
+        defer { try? FileManager.default.removeItem(at: fileStore.baseDirectory) }
+        let downloader = makeBackgroundDownloader()
+        defer { downloader.session.invalidateAndCancel() }
+        let reports = HandlerCallCounter()
+        downloader.setOrphanFinishedHandler { reports.count += 1 }
+        let audio = EpisodeDownloadAudioFixtures.taggedMP3
+        EpisodeDownloadTestURLProtocol.configure(stubs: [
+            (statusCode: 200, headers: ["Content-Type": "text/plain"], body: audio),
+        ])
+
+        try startDetachedDownload(episodeID: "detached", fileStore: fileStore, on: downloader)
+
+        #expect(await waitUntil { reports.count == 1 })
+        let finishedURL = try #require(try fileStore.finishedBackgroundDownloadURL(episodeID: "detached"))
+        #expect(try Data(contentsOf: finishedURL) == audio)
+        #expect(downloader.takeDetachedFailure(stem: "detached") == nil)
+    }
+
+    @Test("Cancelling detached downloads stops the named ones without reporting a failure")
+    func cancellingDetachedDownloads() async throws {
+        let fileStore = EpisodeDownloadFileStore(baseDirectory: try makeTemporaryDirectory())
+        defer { try? FileManager.default.removeItem(at: fileStore.baseDirectory) }
+        let downloader = makeBackgroundDownloader()
+        defer { downloader.session.invalidateAndCancel() }
+        let reports = HandlerCallCounter()
+        downloader.setOrphanFinishedHandler { reports.count += 1 }
+        let hangingStub: EpisodeDownloadTestURLProtocol.Stub = (
+            statusCode: 200,
+            headers: ["Content-Length": "100"],
+            body: Data("partial".utf8)
+        )
+        EpisodeDownloadTestURLProtocol.configure(stubs: [hangingStub, hangingStub], finishesResponses: false)
+        let cancelled = try startDetachedDownload(episodeID: "cancelled", fileStore: fileStore, on: downloader)
+        let kept = try startDetachedDownload(episodeID: "kept", fileStore: fileStore, on: downloader)
+        #expect(await downloader.liveDetachedTemporaryPaths().count == 2)
+
+        downloader.cancelDetachedDownloads(stems: ["cancelled"])
+
+        #expect(await waitUntil { cancelled.state == .completed })
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(kept.state == .running)
+        #expect(reports.count == 0)
+        #expect(downloader.takeDetachedFailure(stem: "cancelled") == nil)
+
+        // A cancel the app didn't make, as a force quit does, is a failure.
+        kept.cancel()
+        #expect(await waitUntil { reports.count == 1 })
+        #expect(downloader.takeDetachedFailure(stem: "kept")?.localizedDescription
+            == EpisodeDownloadError.interrupted.localizedDescription)
+    }
+
+    @Test("A detached download that finishes after its cancel leaves no file, and a new download is unaffected")
+    func lateFinishAfterCancelIsDropped() async throws {
+        let fileStore = EpisodeDownloadFileStore(baseDirectory: try makeTemporaryDirectory())
+        defer { try? FileManager.default.removeItem(at: fileStore.baseDirectory) }
+        let downloader = makeBackgroundDownloader()
+        defer { downloader.session.invalidateAndCancel() }
+        let reports = HandlerCallCounter()
+        downloader.setOrphanFinishedHandler { reports.count += 1 }
+        let audio = EpisodeDownloadAudioFixtures.taggedMP3
+        EpisodeDownloadTestURLProtocol.configure(stubs: [
+            (statusCode: 200, headers: [:], body: audio),
+            (statusCode: 200, headers: [:], body: audio),
+        ])
+        downloader.cancelDetachedDownloads(stems: ["late"])
+        // The cancel has listed the session's tasks once this returns, so it can't stop the next one.
+        _ = await downloader.liveDetachedTemporaryPaths()
+
+        let late = try startDetachedDownload(episodeID: "late", fileStore: fileStore, on: downloader)
+        #expect(await waitUntil { late.state == .completed })
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(try fileStore.finishedBackgroundDownloadURL(episodeID: "late") == nil)
+        #expect(reports.count == 0)
+
+        let temporaryURL = fileStore.temporaryFileURL(episodeID: "late", token: UUID().uuidString)
+        try await downloader.download(
+            from: try #require(URL(string: "https://example.com/late.mp3")),
+            to: temporaryURL,
+            resume: nil,
+            onResponseMetadata: { _ in },
+            progress: { _, _ in }
+        )
+        #expect(try Data(contentsOf: temporaryURL) == audio)
+    }
+
     @Test("Resume response policy handles partial, full, and unsatisfiable responses")
     func resumeResponsePolicyHandlesExpectedResponses() {
         #expect(
@@ -680,6 +862,30 @@ struct EpisodeDownloadInfrastructureTests {
         #expect(try fileStore.adoptNewestTemporaryPartial(episodeID: "missing") == nil)
     }
 
+    private func makeBackgroundDownloader() -> BackgroundEpisodeAudioDownloader {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [EpisodeDownloadTestURLProtocol.self]
+        return BackgroundEpisodeAudioDownloader(
+            foreground: URLSessionEpisodeAudioDownloader(configuration: configuration),
+            configuration: configuration
+        )
+    }
+
+    /// Starts a task straight on the session, as one from an earlier process appears: described
+    /// by its temporary path, with no caller waiting.
+    @discardableResult
+    private func startDetachedDownload(
+        episodeID: String,
+        fileStore: EpisodeDownloadFileStore,
+        on downloader: BackgroundEpisodeAudioDownloader
+    ) throws -> URLSessionDownloadTask {
+        let url = try #require(URL(string: "https://example.com/\(episodeID).mp3"))
+        let task = try #require(downloader.session).downloadTask(with: url)
+        task.taskDescription = fileStore.temporaryFileURL(episodeID: episodeID, token: UUID().uuidString).path
+        task.resume()
+        return task
+    }
+
     private func deliveredMetadata(
         for response: HTTPURLResponse,
         resumeOffset: Int64 = 0,
@@ -722,4 +928,9 @@ struct EpisodeDownloadInfrastructureTests {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }
+}
+
+@MainActor
+private final class HandlerCallCounter {
+    var count = 0
 }

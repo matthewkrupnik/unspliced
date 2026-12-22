@@ -12,8 +12,11 @@ protocol TranscriptionModelInstalling: Sendable {
     func deleteInstalledModel(model: OpenCastWhisperModel, version: String) throws
     /// Removes downloads of models earlier releases used (Whisper large-v3).
     func deleteRetiredModels() throws
+    /// Removes the staged files of installs an earlier launch never finished.
+    func deleteAbandonedInstalls() async
 }
 
 extension TranscriptionModelInstalling {
     func deleteRetiredModels() throws {}
+    func deleteAbandonedInstalls() async {}
 }

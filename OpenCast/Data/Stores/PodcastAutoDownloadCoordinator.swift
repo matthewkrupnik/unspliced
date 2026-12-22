@@ -205,7 +205,11 @@ final class PodcastAutoDownloadCoordinator {
             for episode in candidates(in: released).prefix(batchCap) {
                 // A false leaves a failed record and the store's error
                 // message; the record keeps later passes from retrying.
-                downloads.startDownload(for: episode, modelContext: modelContext)
+                downloads.startDownload(
+                    for: episode,
+                    requiresUnmeteredNetwork: settings.autoDownloadsRequireWiFi,
+                    modelContext: modelContext
+                )
             }
             advanceWatermark(forPodcastID: podcastID, past: released, modelContext: modelContext)
         }

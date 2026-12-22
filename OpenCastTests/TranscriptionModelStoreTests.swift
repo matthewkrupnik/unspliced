@@ -73,6 +73,23 @@ struct TranscriptionModelStoreTests {
         #expect(store.accurateState == .notInstalled)
     }
 
+    @Test("Loading removes the staged files of an install an earlier launch never finished")
+    func loadRemovesAbandonedInstall() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let abandoned = root.appending(path: ".staging").appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: abandoned, withIntermediateDirectories: true)
+        try Data("partial model".utf8).write(to: abandoned.appending(path: "weights.bin"))
+        let store = TranscriptionModelStore(installer: RemoteTranscriptionModelInstaller(
+            installStore: OpenCastWhisperModelInstallStore(rootDirectory: root, bundledRootDirectory: nil)
+        ))
+
+        store.load(modelContext: ModelContext(container))
+
+        #expect(await waitUntil { !FileManager.default.fileExists(atPath: abandoned.path) })
+    }
+
     @Test("Active transcription blocks model install with message")
     func activeTranscriptionBlocksModelInstallWithMessage() async throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)

@@ -36,6 +36,7 @@ final class EpisodeAdAnalysisStore {
     @ObservationIgnored private let failures = AnalysisFailureSurface()
     @ObservationIgnored var onEpisodeStateChanged: ((String) -> Void)?
     @ObservationIgnored var resolveEpisode: (String) -> EpisodeListItemSnapshot? = { _ in nil }
+    @ObservationIgnored var appVersion = OpenCastAppVersion.displayText
 
     init(
         fileStore: EpisodeAdAnalysisFileStore = EpisodeAdAnalysisFileStore(),
@@ -123,8 +124,8 @@ final class EpisodeAdAnalysisStore {
         try await failures.waitForChange(after: sequence)
     }
 
-    /// Returns without waiting. After a listener stop or an expiry the episode's record stays
-    /// running until a start or a launch moves it on.
+    /// Returns without waiting. After an expiry the episode's record stays running until a start or
+    /// a launch moves it on; a listener's stop settles it as the run ends.
     func cancelActiveRun(reason: EpisodeAdAnalysisCancelReason) {
         guard let activeTask else {
             return
@@ -174,11 +175,24 @@ final class EpisodeAdAnalysisStore {
               state.replayIdentity == (try await EpisodeAdAnalysisRunState.inputIdentity(transcript))
         else { return nil }
         // A failure retained under another revision, or none, gets one retry under the active one.
-        if let revision = runEnvironment?.adDetectionPolicyRevision, revision != failure.policyRevision { return nil }
+        if let retained = state.serviceFailureRevision {
+            guard retained == serviceFailureRevision else { return nil }
+        } else if let revision = runEnvironment?.adDetectionPolicyRevision, revision != failure.policyRevision {
+            return nil
+        }
         return EpisodeAdAnalysisHTTPError(statusCode: 422, code: state.failureCode ?? "ad_analysis_incomplete", detail: nil, failure: failure)
     }
 
-    func retainFailure(_ error: EpisodeAdAnalysisHTTPError, transcript: EpisodeTranscriptDocument) async throws {
+    /// Changes with an app or policy update, each of which allows a worker failure one retry.
+    private var serviceFailureRevision: String {
+        "\(appVersion) \(runEnvironment?.adDetectionPolicyRevision ?? "")"
+    }
+
+    func retainFailure(
+        _ error: EpisodeAdAnalysisHTTPError,
+        transcript: EpisodeTranscriptDocument,
+        fromService: Bool
+    ) async throws {
         guard var failure = error.replayFailure else { return }
         if failure.policyRevision == nil { failure.policyRevision = runEnvironment?.adDetectionPolicyRevision }
         let identity = try await EpisodeAdAnalysisRunState.inputIdentity(transcript)
@@ -188,6 +202,7 @@ final class EpisodeAdAnalysisStore {
         state.replayIdentity = identity
         state.failure = failure
         state.failureCode = error.code
+        state.serviceFailureRevision = fromService ? serviceFailureRevision : nil
         try fileStore.writeRunState(state, episodeID: transcript.episodeID)
         failures.record(error, episodeID: transcript.episodeID)
     }
@@ -608,7 +623,7 @@ final class EpisodeAdAnalysisStore {
         modelContext: ModelContext
     ) async {
         defer {
-            deactivate(episodeID: document.episodeID, runID: runID)
+            deactivate(episodeID: document.episodeID, runID: runID, modelContext: modelContext)
         }
 
         guard !Task.isCancelled, let environment = runEnvironment else {
@@ -617,8 +632,13 @@ final class EpisodeAdAnalysisStore {
 
         var relativePath: String?
         var run: DeviceRun?
+        var isReplayBlocked = false
+        var ranOnService = false
         do {
-            if !retryFailed, let blocked = try await automaticReplayError(for: document) { throw blocked }
+            if !retryFailed, let blocked = try await automaticReplayError(for: document) {
+                isReplayBlocked = true
+                throw blocked
+            }
             let preparation = try await prepareAnalysis(
                 transcript: document,
                 episode: resolveEpisode(document.episodeID)
@@ -653,6 +673,7 @@ final class EpisodeAdAnalysisStore {
             if resolved.keyRequiredReason == .proxyUnavailable, client.isConfigured {
                 closeOpenRuns(episodeID: document.episodeID, environment: environment, modelContext: modelContext)
                 try beginEpisodeRecord(document, preparation: preparation, modelContext: modelContext)
+                ranOnService = true
                 try await runOnService(
                     transcript: document,
                     preparation: preparation,
@@ -843,8 +864,9 @@ final class EpisodeAdAnalysisStore {
                 endStoppedRun(run, transcript: document, relativePath: relativePath, runID: runID, environment: environment, modelContext: modelContext)
                 return
             }
-            if let failure = error as? EpisodeAdAnalysisHTTPError {
-                do { try await retainFailure(failure, transcript: document) }
+            // A blocked replay's failure is already retained, with the route that produced it.
+            if let failure = error as? EpisodeAdAnalysisHTTPError, !isReplayBlocked {
+                do { try await retainFailure(failure, transcript: document, fromService: ranOnService) }
                 catch { failures.record(error, episodeID: document.episodeID) }
             }
             guard !Task.isCancelled, ownsActiveRun(episodeID: document.episodeID, runID: runID) else {
@@ -1206,8 +1228,8 @@ final class EpisodeAdAnalysisStore {
         )
     }
 
-    /// A key removal fails the episode's record at once without opening the key screen; any
-    /// other stop leaves the record for the next start or launch.
+    /// A key removal fails the episode's record at once without opening the key screen. An expiry
+    /// leaves the record for the next start or launch; a listener's stop is settled in `deactivate`.
     private func endStoppedRun(
         _ run: DeviceRun?,
         transcript document: EpisodeTranscriptDocument,
@@ -1350,10 +1372,11 @@ final class EpisodeAdAnalysisStore {
         keyRemovedEpisodeIDs.remove(episodeID)
     }
 
-    private func deactivate(episodeID: String, runID: UUID) {
+    private func deactivate(episodeID: String, runID: UUID, modelContext: ModelContext) {
         guard ownsActiveRun(episodeID: episodeID, runID: runID) else {
             return
         }
+        let isListenerCancel = activeCancelReason == .listener
         activeTask = nil
         activeEpisodeID = nil
         activeRunID = nil
@@ -1361,7 +1384,36 @@ final class EpisodeAdAnalysisStore {
         activeDirectProvider = nil
         activeProgress = nil
         activeAttemptID = nil
+        if isListenerCancel {
+            settleCancelledRecord(episodeID: episodeID, modelContext: modelContext)
+        }
         failures.stateChanges.notify()
+    }
+
+    /// Puts the episode back as it was before the run the listener gave up: the analysis the run
+    /// was replacing, or none. Nothing then reads as running, and no launch or automatic retry
+    /// takes it up. A new start still pays once for a worker job: the worker answers the same
+    /// transcript with the same job.
+    func settleCancelledRecord(episodeID: String, modelContext: ModelContext) {
+        guard !isRunning(for: episodeID) else {
+            return
+        }
+        do {
+            guard let record = try recordSet.fetchStoredRecord(episodeID: episodeID, modelContext: modelContext),
+                  record.state == .running
+            else {
+                return
+            }
+            if let path = (try? fileStore.readRunState(episodeID: episodeID))?.previousAnalysisPath,
+               let previous = try? fileStore.read(relativePath: path) {
+                try installCompletedAnalysis(previous, modelContext: modelContext)
+            } else {
+                modelContext.delete(record)
+                try commit(episodeID: episodeID, modelContext: modelContext)
+            }
+        } catch {
+            failures.record(error, episodeID: episodeID)
+        }
     }
 
     private func ensureOwnsActiveRun(episodeID: String, runID: UUID) throws {
@@ -1462,7 +1514,7 @@ final class EpisodeAdAnalysisStore {
                     modelContext: modelContext
                 )
             }
-            deactivate(episodeID: resume.episodeID, runID: runID)
+            deactivate(episodeID: resume.episodeID, runID: runID, modelContext: modelContext)
             return
         }
         await runAnalysis(
@@ -1508,7 +1560,7 @@ final class EpisodeAdAnalysisStore {
         modelContext: ModelContext
     ) async {
         defer {
-            deactivate(episodeID: context.episodeID, runID: runID)
+            deactivate(episodeID: context.episodeID, runID: runID, modelContext: modelContext)
         }
 
         let resumedTranscript = await storedTranscript(episodeID: context.episodeID, modelContext: modelContext)
@@ -1549,7 +1601,7 @@ final class EpisodeAdAnalysisStore {
         } catch {
             guard ownsActiveRun(episodeID: context.episodeID, runID: runID) else { return }
             if let failure = error as? EpisodeAdAnalysisHTTPError, let transcript = resumedTranscript {
-                do { try await retainFailure(failure, transcript: transcript) }
+                do { try await retainFailure(failure, transcript: transcript, fromService: true) }
                 catch { failures.record(error, episodeID: context.episodeID) }
             }
             guard !Task.isCancelled, ownsActiveRun(episodeID: context.episodeID, runID: runID) else { return }

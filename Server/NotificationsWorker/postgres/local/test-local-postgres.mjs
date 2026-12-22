@@ -344,6 +344,18 @@ INSERT INTO n_legacy_bridge VALUES ('install-a', 'feed-a', 'episode:expired', 'a
       assert.deepEqual(await state(c), before, `${name} changes nothing`);
     }
   });
+  await check('event retirement: the shipped statement reaches n_delivery only through indexes, and every 0009 index is installed', async () => {
+    assert.deepEqual(await sql(fresh, `SELECT indexrelid::regclass, pg_get_indexdef(indexrelid) ~ 'btree \\((source, event_id|interest_key|terminal_at)\\)$', indisvalid FROM pg_index
+      WHERE indexrelid::regclass::text IN ('n_delivery_event', 'n_delivery_interest', 'n_event_terminal', 'n_group_member_event') ORDER BY indexrelid::regclass::text COLLATE "C";`, owner),
+    ['n_delivery_event|t|t', 'n_delivery_interest|t|t', 'n_event_terminal|t|t', 'n_group_member_event|t|t']);
+    const slice = readFileSync(fileURLToPath(new URL('../../src/database/postgres/slice_e.rs', import.meta.url)), 'utf8');
+    const retire = /const RETIRE_DELIVERIES: &str = "([^"]+)";/.exec(slice)?.[1];
+    assert.ok(retire, 'the shipped RETIRE_DELIVERIES');
+    // With sequential scans priced out, one that remains has no index to use.
+    const plan = (await sql(fresh, `SET enable_seqscan = off;\nPREPARE retire(text, text) AS ${retire};\nEXPLAIN (COSTS OFF) EXECUTE retire('feed_polling', 'event');`, owner)).join('\n');
+    assert.match(plan, /n_delivery_event/, plan);
+    assert.doesNotMatch(plan, /Seq Scan on n_/, plan);
+  });
   const transport = process.env.OPENCAST_PG_PSQL ?? 'container';
   const runtimeCli = transport === 'host' ? null : await selectedRuntime();
   let marker;

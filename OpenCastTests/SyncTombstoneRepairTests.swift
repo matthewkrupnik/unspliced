@@ -258,6 +258,33 @@ struct SyncTombstoneRepairTests {
         #expect(result.progressGroupsMerged == 1)
     }
 
+    @Test("The per-pass feed URL memo answers exactly as the canonicalizer does")
+    func canonicalFeedURLMemoMatchesCanonicalizer() {
+        let composed = "https://example.com/caf\u{E9}.xml"
+        let decomposed = "https://example.com/cafe\u{301}.xml"
+        // Equal as strings, yet they encode to different URLs.
+        #expect(composed == decomposed)
+        #expect(
+            URLCanonicalizer.canonicalString(forRawString: composed)
+                != URLCanonicalizer.canonicalString(forRawString: decomposed)
+        )
+        let rawValues = [
+            Self.feedURL,
+            " HTTPS://Example.com/tombstone.xml/#fragment ",
+            "https://example.com/feed?b=2&a=1",
+            "not a url",
+            "",
+            composed,
+            decomposed
+        ]
+
+        var memo = CanonicalFeedURLMemo()
+        for rawValue in rawValues + rawValues.reversed() {
+            let memoized = memo.canonicalString(forRawString: rawValue)
+            #expect(memoized == URLCanonicalizer.canonicalString(forRawString: rawValue))
+        }
+    }
+
     @Test("Episode tombstones match variant keys by episode ID")
     func episodeTombstonesMatchVariantKeysByEpisodeID() throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)

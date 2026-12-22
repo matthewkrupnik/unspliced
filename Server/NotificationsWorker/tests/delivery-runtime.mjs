@@ -15,7 +15,10 @@ const sends=[];let outcome={status:200};let duringSend;
 // 15-second send deadline, so a starved runner cannot let the reply win. The
 // timer is unreferenced so a reply nobody is waiting for never holds the run.
 const APNS_HANG_MS=30_000;
-const bindings={APPLE_TEAM_ID:'EXAMPLETEAM',APPLE_BUNDLE_ID:'com.example.opencast',APP_ATTEST_ENVIRONMENT:'development',APNS_ENVIRONMENT:'development',NOTIFICATION_ENVIRONMENT:'development',PUBLIC_NOTIFICATIONS_ENABLED:'true',DEBUG_ENDPOINTS_ENABLED:'false'};
+const bindings={APPLE_TEAM_ID:'EXAMPLETEAM',APPLE_BUNDLE_ID:'com.example.opencast',APP_ATTEST_ENVIRONMENT:'development',APNS_ENVIRONMENT:'development',NOTIFICATION_ENVIRONMENT:'development',PUBLIC_NOTIFICATIONS_ENABLED:'true',DEBUG_ENDPOINTS_ENABLED:'false',
+  // The entry gives these to queue deliveries only, so the cron's watchdog stays unconfigured.
+  TEST_ALERT_SECRETS:{ALERT_WEBHOOK_URL:'https://alerts.example.com/v1/notifications',ALERT_CREDENTIAL:'fixture-credential',ALERT_RECIPIENT:'fixture-recipient'}};
+const alerts=[];let alertStatus=200;
 const storage=await openStorage();
 const options={cf:false,workers:[storage.bind({
   name:'notifications',modulesRoot:fileURLToPath(root),modules:[...['tests/delivery-entry.mjs','adapter/index.js','build/index.js'].map(f=>({type:'ESModule',path:fileURLToPath(new URL(f,root))})),{type:'CompiledWasm',path:fileURLToPath(new URL('build/index_bg.wasm',root))}],compatibilityDate,compatibilityFlags,bindings,
@@ -28,7 +31,11 @@ const options={cf:false,workers:[storage.bind({
     // APNs answers with the request's apns-id.
     const echo=request.headers.get('apns-id');
     return new Response(outcome.status===200?null:JSON.stringify(outcome.body??{}),{status:outcome.status,headers:{...(echo?{'apns-id':echo}:{}),...outcome.headers}});
-  }},outboundService:()=>{throw Error('External networking forbidden');},
+  }},outboundService:async request=>{
+    if(request.url!==bindings.TEST_ALERT_SECRETS.ALERT_WEBHOOK_URL)throw Error('External networking forbidden');
+    alerts.push({headers:Object.fromEntries(request.headers),body:await request.json()});
+    return Response.json(alertStatus===200?{aggregate_status:'accepted'}:{error:{code:'unavailable'}},{status:alertStatus});
+  },
 }),...['FeedEvents','AdAnalysisEvents','RemoteTranscriptionEvents'].map(entrypoint=>({name:entrypoint,modules:true,script:`export default { fetch(r,e) { return e.INGRESS.fetch(r); } }`,compatibilityDate,compatibilityFlags,serviceBindings:{INGRESS:{name:'notifications',entrypoint}}}))]};
 const mf=new Miniflare(convertV4MiniflareOptions(options));
 let passed=0; const check=async(name,fn)=>{await fn();passed++;console.log(`PASS ${name}`);};
@@ -112,6 +119,29 @@ try {
    outcome={status:403,body:{reason:'BadCertificate'}};await drive('feed_polling',a.delivery_id,1,'episode');const before=sends.length;
    await drive('feed_polling',b.delivery_id,1,'episode');assert.equal(sends.length,before);assert.equal((await sql('SELECT COUNT(*) AS n FROM n_install WHERE enabled=0').first()).n,0);
    await sql("UPDATE n_circuit SET paused=0 WHERE lane='apns'").run();outcome={status:200};
+ });
+ await check('the attempt that pauses the circuit alerts once; the first pause keeps its time and a failed webhook changes no delivery',async()=>{
+   const circuit=()=>sql("SELECT paused,reason,updated_at FROM n_circuit WHERE lane='apns'").first();
+   const target=install=>sql('SELECT * FROM n_delivery WHERE install_id=?',install).first();
+   assert.equal(alerts.length,1,'the credential failure above alerted once');
+   const [{headers,body}]=alerts;
+   assert.equal(headers.authorization,'Bearer fixture-credential');assert.equal(headers['idempotency-key'],`apns-circuit-paused-development-${T+6}`);
+   assert.equal(body.recipient,'fixture-recipient');assert.equal(body.draft.title,'Push notifications paused (development)');assert.match(body.draft.body,/credentials/);
+   // Two attempts already past the circuit check both meet the failure: the
+   // nested one, a second later, pauses it and the outer one finds it paused.
+   const a=await target('install-150'),b=await target('install-151'),before=sends.length;
+   outcome={status:403,body:{reason:'BadCertificate'}};
+   duringSend=async()=>{await clock(T+7);await drive('feed_polling',b.delivery_id,1,'episode');await clock(T+8);};
+   assert.equal((await drive('feed_polling',a.delivery_id,1,'episode')).status,200);
+   assert.equal(sends.length,before+2,'both attempts reached APNs');assert.equal(alerts.length,2,'one alert for one pause');
+   assert.deepEqual(await circuit(),{paused:1,reason:'credentials',updated_at:T+7});
+   for(const id of [a.delivery_id,b.delivery_id])assert.equal((await sql('SELECT last_reason FROM n_delivery WHERE delivery_id=?',id).first()).last_reason,'credentials');
+   // A new pause after a resume alerts again; its webhook failing is contained.
+   await sql("UPDATE n_circuit SET paused=0,reason=NULL WHERE lane='apns'").run();alertStatus=503;
+   const c=await target('install-152');const r=await drive('feed_polling',c.delivery_id,1,'episode');assert.equal(r.status,200,await r.text());
+   assert.equal(alerts.length,3);assert.equal((await circuit()).paused,1);
+   const row=await target('install-152');assert.deepEqual([row.state,row.last_reason,row.lease_id,row.failures],['pending','credentials',null,0]);
+   await sql("UPDATE n_circuit SET paused=0,reason=NULL WHERE lane='apns'").run();alertStatus=200;outcome={status:200};await clock(T+6);
  });
  await check('15-second APNs deadline records uncertainty',async()=>{
    const target=await sql("SELECT * FROM n_delivery WHERE install_id='install-007'").first();outcome={status:200,timeout:true};

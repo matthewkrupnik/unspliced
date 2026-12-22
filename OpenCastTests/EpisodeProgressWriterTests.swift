@@ -57,6 +57,49 @@ struct EpisodeProgressWriterTests {
         #expect(writer.statusRevision == published)
     }
 
+    /// Every refetch below would be skipped by the row count and newest stamp alone.
+    @Test("A finished import bypasses the probe once")
+    func finishedImportBypassesProbeOnce() throws {
+        let (writer, context) = try makeWriter()
+        let olderRecord = EpisodeProgressRecord(
+            episodeID: "older-episode",
+            podcastID: podcastID,
+            position: 10,
+            duration: duration,
+            updatedAt: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+        context.insert(olderRecord)
+        try context.save()
+        try save(writer, position: 10, modelContext: context, refreshObservableProgress: true)
+        #expect(try writer.reloadIfStoreMoved(modelContext: context) != nil)
+        #expect(try writer.reloadIfStoreMoved(modelContext: context) == nil)
+
+        olderRecord.position = 200
+        olderRecord.updatedAt = Date(timeIntervalSince1970: 1_700_000_100)
+        try context.save()
+        writer.importMonitor.importFinished()
+        // Playback saves between the import and the next reload.
+        try save(writer, position: 70, modelContext: context, refreshObservableProgress: true)
+
+        #expect(try writer.reloadIfStoreMoved(modelContext: context) != nil)
+        #expect(try writer.reloadIfStoreMoved(modelContext: context) == nil)
+    }
+
+    @Test("A suppressed status change publishes on the next probed reload")
+    func suppressedStatusChangePublishesOnProbedReload() throws {
+        let (writer, context) = try makeWriter()
+        try save(writer, position: 300, modelContext: context, refreshObservableProgress: true)
+        _ = try writer.reloadIfStoreMoved(modelContext: context)
+        let published = writer.statusRevision
+
+        try save(writer, position: duration, modelContext: context, refreshObservableProgress: false)
+        #expect(writer.statusRevision == published)
+
+        #expect(try writer.reloadIfStoreMoved(modelContext: context) != nil)
+        #expect(writer.statusRevision != published)
+        #expect(try writer.reloadIfStoreMoved(modelContext: context) == nil)
+    }
+
     private func makeWriter() throws -> (EpisodeProgressWriter, ModelContext) {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)
         let context = ModelContext(container)

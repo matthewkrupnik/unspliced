@@ -17,6 +17,7 @@ struct OpenCastRootView: View {
     @State private var sheetDestination: SheetDestination?
     @State private var isInitialSetupComplete = false
     @State private var initialSetupGate = InitialSetupGate()
+    @State private var episodeNotificationOpener = EpisodeNotificationOpener()
     @State private var hasFlushedProgressForLifecycleExit = false
     @State private var importedDataRefreshTask: Task<Void, Never>?
     @State private var remoteStoreChangeArbiter = SyncedStoreRemoteChangeArbiter()
@@ -61,6 +62,7 @@ struct OpenCastRootView: View {
         .modifier(
             OpenCastRootLifecycleModifier(
                 hasFlushedProgressForLifecycleExit: $hasFlushedProgressForLifecycleExit,
+                initialSetupGate: initialSetupGate,
                 performInitialSetup: performInitialSetup,
                 shouldRunForegroundMaintenance: shouldRunForegroundMaintenance,
                 refreshImportedData: refreshImportedData,
@@ -100,6 +102,11 @@ struct OpenCastRootView: View {
         .onChange(of: appModel.onboardingState.isCompleted) { _, isCompleted in
             if isCompleted {
                 appModel.importedSubscriptionsNotification = nil
+            }
+        }
+        .onChange(of: isAwaitedNotificationShowOpen) { _, isOpen in
+            if !isOpen {
+                episodeNotificationOpener.stopAwaiting()
             }
         }
         .task {
@@ -202,6 +209,9 @@ struct OpenCastRootView: View {
 
     private func performInitialSetup() async {
         let activePodcastIDsBeforeInitialLoad = appModel.library.activePodcastIDs
+        // False for a second window and after a CarPlay, Siri or push launch:
+        // their library can predate this window's remote-change observer.
+        let loadsLibrary = !appModel.libraryEpisodesLoaded
         appModel.syncStatus.beginLibraryActivity(.checkingAccount)
         // The iCloud account check can take many seconds: it starts now and is
         // collected after the local setup, which must not wait for it.
@@ -216,6 +226,7 @@ struct OpenCastRootView: View {
         appModel.recentSearches.load(modelContext: modelContext)
         await appModel.notificationSettings.load(modelContext: modelContext)
         let didRepairSyncDuplicates = await appModel.repairSyncDuplicatesReportingActivity(modelContext: modelContext)
+        let didLoadAndRepair = loadsLibrary && didRepairSyncDuplicates && !hasLibraryFailed
         appModel.onboardingState.load(modelContext: modelContext)
         presentOnboardingIfNeeded()
         presentImportedSubscriptionsNotificationIfNeeded(
@@ -230,8 +241,17 @@ struct OpenCastRootView: View {
         appModel.scheduleAutoDownloadPass(modelContext: modelContext)
         isInitialSetupComplete = true
         SearchColdStartProbe.recordFirstUsableIfRequested()
+        // Before the gate opens: the first activation's maintenance waits on it.
+        if didLoadAndRepair {
+            foregroundMaintenanceGate.recordInitialSetup()
+        }
         initialSetupGate.complete()
         OpenCastAppRuntime.shared.performanceDiagnostics.start()
+        // Ahead of the account check, and of the stale refresh the waiting
+        // maintenance starts: this one publishes each feed as it lands.
+        if didRepairSyncDuplicates {
+            await hydrateImportedFeedsIfNeeded()
+        }
         // Joins the check started above, for at most the store's patience:
         // an unanswered check must not hide the empty states or hold the
         // launch refresh below.
@@ -239,11 +259,12 @@ struct OpenCastRootView: View {
         let accountStatus = await appModel.syncStatus.refreshAccountStatusWithinPatience()
         if didRepairSyncDuplicates {
             updateLibrarySyncActivityAfterImportCheck(accountStatus: accountStatus)
-            await hydrateImportedFeedsIfNeeded()
-            updateLibrarySyncActivityAfterImportCheck(accountStatus: accountStatus)
             presentImportedSubscriptionsNotificationIfNeeded(
                 addedFeedURLStrings: appModel.library.activePodcastIDs.subtracting(activePodcastIDsBeforeInitialLoad)
             )
+            if didLoadAndRepair {
+                appModel.library.pruneTrivialUnsubscribedProgressRecords(modelContext: modelContext)
+            }
         }
         await appModel.refreshLibraryIfStale(modelContext: modelContext)
         appModel.cacheController.pruneIfNeeded()
@@ -252,6 +273,13 @@ struct OpenCastRootView: View {
             activePodcastIDs: appModel.library.activePodcastIDs,
             modelContext: modelContext
         )
+    }
+
+    private var hasLibraryFailed: Bool {
+        if case .failed = appModel.library.state {
+            return true
+        }
+        return false
     }
 
     private func dismissNowPlaying() {
@@ -297,6 +325,11 @@ struct OpenCastRootView: View {
     }
 
     private func openRouteInLibrary(_ route: AppRoute) {
+        // The route waits beneath a sheet that stays.
+        if sheetDestination?.yieldsToOpenedRoute == true {
+            sheetDestination = nil
+        }
+        dismissNowPlaying()
         selectedTab = .library
         navigationPaths[.library] = [route]
     }
@@ -697,14 +730,42 @@ struct OpenCastRootView: View {
         }
 
         record("Refreshing")
-        await appModel.library.refresh(feedURL: canonicalFeedURL, modelContext: modelContext)
-        if appModel.library.episode(with: route.episodeID) != nil {
-            record("Opened Episode")
-            openRouteInLibrary(.episodeDetail(id: route.episodeID))
-        } else {
-            record("Opened Podcast")
-            openRouteInLibrary(.podcastDetail(feedURL: canonicalFeedURL))
+        // Not awaited: the next notification must not wait for this one's feed.
+        episodeNotificationOpener.open(
+            canonicalRoute,
+            hasEpisode: { appModel.library.episode(with: route.episodeID) != nil },
+            refresh: { await appModel.library.refresh(feedURL: canonicalFeedURL, modelContext: modelContext) },
+            openRoute: { destination in
+                if case .episodeDetail = destination {
+                    record("Opened Episode")
+                } else {
+                    record("Opened Podcast")
+                }
+                openRouteInLibrary(destination)
+            },
+            continueToEpisode: {
+                guard isOnlyShowing(.podcastDetail(feedURL: canonicalFeedURL)) else {
+                    return
+                }
+                record("Opened Episode")
+                navigationPaths[.library].append(.episodeDetail(id: route.episodeID))
+            }
+        )
+    }
+
+    private var isAwaitedNotificationShowOpen: Bool {
+        guard let awaitedRoute = episodeNotificationOpener.awaitedRoute else {
+            return false
         }
+        return isOnlyShowing(.podcastDetail(feedURL: awaitedRoute.feedURL))
+    }
+
+    /// Whether `route` is the Library tab's only page, with nothing over it.
+    private func isOnlyShowing(_ route: AppRoute) -> Bool {
+        selectedTab == .library
+            && navigationPaths[.library] == [route]
+            && sheetDestination == nil
+            && !appModel.isNowPlayingPresented
     }
 
     private func waitForInitialSetup() async {

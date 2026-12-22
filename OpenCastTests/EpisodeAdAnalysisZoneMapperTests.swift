@@ -214,6 +214,13 @@ struct EpisodeAdAnalysisZoneMapperTests {
         )
         fixture.appModel.loadLocalTranscriptionState(modelContext: fixture.context)
         await fixture.appModel.waitForSkipZoneRefresh()
+        defer { fixture.playback.unload() }
+
+        // Only an episode asked to play finishes at the outro, and the fixture's placeholder bytes
+        // would fail it: a minute of silent MPEG frames plays instead.
+        let silence = Data(repeatElement([0xFF, 0xFB, 0x90, 0x64] + [UInt8](repeating: 0, count: 413), count: 2_297).joined())
+        try silence.write(to: fixture.audioURL)
+        try #require(fixture.appModel.downloads.record(for: "episode")).bytesReceived = Int64(silence.count)
 
         var didCompleteFirstEpisode = false
         fixture.playback.setEpisodeFinishedHandler { _, _ in
@@ -226,6 +233,7 @@ struct EpisodeAdAnalysisZoneMapperTests {
             startPosition: 45,
             boundaries: PlaybackEpisodeBoundaries(skipOutroSeconds: 10)
         )
+        fixture.playback.play()
 
         fixture.appModel.refreshPlaybackSkipZonesForCurrentEpisode()
         await fixture.appModel.waitForSkipZoneRefresh()

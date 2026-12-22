@@ -2447,8 +2447,10 @@ final class OpenCastAppModel {
                 self.adFreePass.resumeQueueForEnvironmentalAutoResume()
             }
         }
-        // Like a card expiration, the plain interrupt for every origin.
+        // Like a card expiration, the plain interrupt for every origin: the
+        // drain is cancelled first, so its item stays queued and no other starts.
         chargingCatchUp.onExpiration = { [weak self] in
+            self?.adFreePass.cancellationSource.cancel(reason: .sessionExpiration)
             self?.adFreePass.cancelActiveAnalysisRun(reason: .expiration)
             self?.transcriptionRequests.prepareForLifecycleExit(modelContext: modelContext)
         }

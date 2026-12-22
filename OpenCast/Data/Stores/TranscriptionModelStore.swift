@@ -112,6 +112,9 @@ final class TranscriptionModelStore {
 
     func load(modelContext: ModelContext) {
         try? installer.deleteRetiredModels()
+        Task { [installer] in
+            await installer.deleteAbandonedInstalls()
+        }
         selectedChoice = storedChoice(modelContext: modelContext)
         state = fastStatus()
         accurateState = accurateLocalStatus()

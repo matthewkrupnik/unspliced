@@ -657,6 +657,8 @@ final class EpisodeAdFreePassCoordinator {
         let countBefore = entries.count
         for entry in entries where entry.item.episodeID == episodeID {
             entry.launchPreparation?.cancel()
+            // An expired run may have left it running for the resume this gives up.
+            entry.deps.adAnalyses.settleCancelledRecord(episodeID: episodeID, modelContext: modelContext)
         }
         entries.removeAll { $0.item.episodeID == episodeID }
         guard entries.count != countBefore else {
@@ -930,6 +932,7 @@ final class EpisodeAdFreePassCoordinator {
                 return
             }
             guard !Task.isCancelled else {
+                pausedForEnvironmentalInterrupt = cancellationSource.lastCancellationReason != .userRequest
                 endDrain(
                     state: entries.isEmpty ? .idle : .pausedInterrupted,
                     terminal: .interrupted
@@ -1667,7 +1670,7 @@ final class EpisodeAdFreePassCoordinator {
                 } else if let record = adAnalyses.record(for: episodeID) {
                     switch record.state {
                     case .queued, .running:
-                        // No run holds it: a cancelled run leaves its record
+                        // No run holds it: an expired run leaves its record
                         // running until a start (or the next launch) moves
                         // it on.
                         try startAnalysisOrThrowOnSecondAttempt(

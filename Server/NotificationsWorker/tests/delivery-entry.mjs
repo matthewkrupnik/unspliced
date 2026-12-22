@@ -70,7 +70,7 @@ export default class extends Worker {
           const value=Reflect.get(target,key);return typeof value==='function'?value.bind(target):value;
         }});
       }
-      return new RustWorker(this.ctx, { ...this.env, ...queueBindings, APNS_CERT, NOTIFICATION_CAPABILITY:'queue' }).fetch(request);
+      return new RustWorker(this.ctx, { ...this.env, ...this.env.TEST_ALERT_SECRETS, ...queueBindings, APNS_CERT, NOTIFICATION_CAPABILITY:'queue' }).fetch(request);
     }
     if (path === '/test/reconcile') { await this.scheduled({ cron:'* * * * *', scheduledTime:timestamp }); return new Response('ok'); }
     return super.fetch(request);

@@ -22,6 +22,16 @@ final class EpisodeProgressWriter {
     @ObservationIgnored private var hasPendingStatusChange = false
     @ObservationIgnored private var index = EpisodeProgressIndex()
     @ObservationIgnored private let ledger: SyncedStoreSelfSaveLedger
+    @ObservationIgnored let importMonitor = SyncedStoreImportMonitor()
+    /// The table as of the last probed reload, moved along by this writer's own saves.
+    @ObservationIgnored private var lastProbe: StoreProbe?
+    @ObservationIgnored private var lastReloadedImportCount = 0
+
+    /// Misses an edit stamped older than the newest row, so a finished import bypasses it.
+    private struct StoreProbe: Equatable {
+        var count: Int
+        var latestUpdatedAt: Date?
+    }
 
     init(ledger: SyncedStoreSelfSaveLedger) {
         self.ledger = ledger
@@ -58,6 +68,23 @@ final class EpisodeProgressWriter {
         return true
     }
 
+    /// `reloadIfChanged` behind the cheap probe; nil when nothing moved and no refetch ran.
+    func reloadIfStoreMoved(modelContext: ModelContext) throws -> Bool? {
+        // Read before the fetches: an import that finishes during them keeps its signal.
+        let importCount = importMonitor.finishedImportCount
+        let probe = try storeProbe(modelContext: modelContext)
+        guard probe != lastProbe
+            || importCount != lastReloadedImportCount
+            || hasPendingStatusChange
+        else {
+            return nil
+        }
+        let didChange = try reloadIfChanged(modelContext: modelContext)
+        lastProbe = probe
+        lastReloadedImportCount = importCount
+        return didChange
+    }
+
     func replaceAll(_ records: [EpisodeProgressRecord]) {
         if index.replaceAll(records) {
             revision &+= 1
@@ -67,6 +94,7 @@ final class EpisodeProgressWriter {
     func reset() {
         index = EpisodeProgressIndex()
         hasPendingStatusChange = false
+        lastProbe = nil
         revision &+= 1
     }
 
@@ -85,6 +113,8 @@ final class EpisodeProgressWriter {
     ) throws -> Bool {
         let updatedRecord: EpisodeProgressRecord
         let changesStatus: Bool
+        let probeBeforeSave: StoreProbe?
+        var insertedCount = 0
         if let existing = try latestStoredRecord(
             episodeID: episodeID,
             podcastID: podcastID,
@@ -105,6 +135,7 @@ final class EpisodeProgressWriter {
                 duration: duration,
                 isPlayed: isPlayed
             )
+            probeBeforeSave = probeIfUnmoved(modelContext: modelContext)
             existing.position = position
             existing.duration = duration
             existing.isPlayed = isPlayed
@@ -118,7 +149,9 @@ final class EpisodeProgressWriter {
                 duration: duration,
                 isPlayed: isPlayed
             )
+            probeBeforeSave = probeIfUnmoved(modelContext: modelContext)
             modelContext.insert(record)
+            insertedCount = 1
             updatedRecord = record
             changesStatus = true
         }
@@ -133,6 +166,9 @@ final class EpisodeProgressWriter {
         try ledger.save(modelContext)
         if refreshObservableProgress, index.apply(updatedRecord) {
             revision &+= 1
+        }
+        if let probeBeforeSave {
+            absorbOwnSave(of: updatedRecord, insertedCount: insertedCount, into: probeBeforeSave)
         }
         return true
     }
@@ -260,6 +296,27 @@ final class EpisodeProgressWriter {
         return true
     }
 
+    /// Nil when the store has moved since the last probed reload, which then still has to run.
+    /// Taken before the edit: fetches see the context's unsaved changes.
+    private func probeIfUnmoved(modelContext: ModelContext) -> StoreProbe? {
+        guard let lastProbe, let probe = try? storeProbe(modelContext: modelContext), probe == lastProbe else {
+            return nil
+        }
+        return probe
+    }
+
+    /// Derived rather than probed again, so a remote row that lands during the save still differs
+    /// from it. A suppressed write the projection does not hold yet is left for the next reload,
+    /// as is one stamped older than the newest row.
+    private func absorbOwnSave(of record: EpisodeProgressRecord, insertedCount: Int, into probe: StoreProbe) {
+        guard index.latest(for: record.episodeID) === record,
+              record.updatedAt >= probe.latestUpdatedAt ?? .distantPast
+        else {
+            return
+        }
+        lastProbe = StoreProbe(count: probe.count + insertedCount, latestUpdatedAt: record.updatedAt)
+    }
+
     private func publishStatusChange(_ changesStatus: Bool = true) {
         guard changesStatus || hasPendingStatusChange else {
             return
@@ -305,6 +362,16 @@ final class EpisodeProgressWriter {
     }
 
     // MARK: - Fetches
+
+    private func storeProbe(modelContext: ModelContext) throws -> StoreProbe {
+        let count = try modelContext.fetchCount(FetchDescriptor<EpisodeProgressRecord>())
+        var latestDescriptor = FetchDescriptor<EpisodeProgressRecord>(
+            sortBy: [SortDescriptor(\.updatedAt, order: .reverse)]
+        )
+        latestDescriptor.fetchLimit = 1
+        let latestUpdatedAt = try modelContext.fetch(latestDescriptor).first?.updatedAt
+        return StoreProbe(count: count, latestUpdatedAt: latestUpdatedAt)
+    }
 
     private func latestStoredRecord(
         episodeID: String,

@@ -23,6 +23,25 @@ struct URLSessionEpisodeAudioDownloader: EpisodeAudioDownloading, @unchecked Sen
         onResponseMetadata: @escaping @MainActor @Sendable (EpisodeDownloadResponseMetadata) -> Void,
         progress: @escaping @MainActor @Sendable (_ bytesReceived: Int64, _ bytesExpected: Int64?) -> Void
     ) async throws {
+        try await download(
+            from: sourceURL,
+            to: temporaryURL,
+            resume: resume,
+            requiresUnmeteredNetwork: false,
+            onResponseMetadata: onResponseMetadata,
+            progress: progress
+        )
+    }
+
+    @concurrent
+    func download(
+        from sourceURL: URL,
+        to temporaryURL: URL,
+        resume: EpisodeDownloadResumeContext?,
+        requiresUnmeteredNetwork: Bool,
+        onResponseMetadata: @escaping @MainActor @Sendable (EpisodeDownloadResponseMetadata) -> Void,
+        progress: @escaping @MainActor @Sendable (_ bytesReceived: Int64, _ bytesExpected: Int64?) -> Void
+    ) async throws {
         if sourceURL.isFileURL {
             await onResponseMetadata(EpisodeDownloadResponseMetadata(entityTag: nil, lastModified: nil))
             try await copyLocalFile(from: sourceURL, to: temporaryURL, progress: progress)
@@ -34,6 +53,7 @@ struct URLSessionEpisodeAudioDownloader: EpisodeAudioDownloading, @unchecked Sen
                 from: sourceURL,
                 to: temporaryURL,
                 resume: resume,
+                requiresUnmeteredNetwork: requiresUnmeteredNetwork,
                 onResponseMetadata: onResponseMetadata,
                 progress: progress
             )
@@ -47,6 +67,7 @@ struct URLSessionEpisodeAudioDownloader: EpisodeAudioDownloading, @unchecked Sen
         from sourceURL: URL,
         to temporaryURL: URL,
         resume: EpisodeDownloadResumeContext?,
+        requiresUnmeteredNetwork: Bool,
         onResponseMetadata: @escaping @MainActor @Sendable (EpisodeDownloadResponseMetadata) -> Void,
         progress: @escaping @MainActor @Sendable (_ bytesReceived: Int64, _ bytesExpected: Int64?) -> Void
     ) async throws {
@@ -67,6 +88,10 @@ struct URLSessionEpisodeAudioDownloader: EpisodeAudioDownloading, @unchecked Sen
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue(OpenCastMediaRequestProfile.acceptEncoding, forHTTPHeaderField: "Accept-Encoding")
         request.setValue(OpenCastMediaRequestProfile.userAgent, forHTTPHeaderField: "User-Agent")
+        if requiresUnmeteredNetwork {
+            request.allowsExpensiveNetworkAccess = false
+            request.allowsConstrainedNetworkAccess = false
+        }
         if resumeOffset > 0 {
             request.setValue("bytes=\(resumeOffset)-", forHTTPHeaderField: "Range")
             request.setValue(ifRangeValidator, forHTTPHeaderField: "If-Range")
@@ -86,6 +111,7 @@ struct URLSessionEpisodeAudioDownloader: EpisodeAudioDownloading, @unchecked Sen
                 from: sourceURL,
                 to: temporaryURL,
                 resume: nil,
+                requiresUnmeteredNetwork: requiresUnmeteredNetwork,
                 onResponseMetadata: onResponseMetadata,
                 progress: progress
             )

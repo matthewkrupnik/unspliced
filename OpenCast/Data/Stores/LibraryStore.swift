@@ -86,7 +86,6 @@ final class LibraryStore {
     /// Owns the synced progress table's writes and its published projection.
     @ObservationIgnored private let progressWriter: EpisodeProgressWriter
     @ObservationIgnored private var hasPrunedTrivialProgressThisLaunch = false
-    @ObservationIgnored private var lastSyncedProgressProbe: SyncedProgressProbe?
     @ObservationIgnored private(set) var syncedProgressProbeSkipCount = 0
 
     @ObservationIgnored private let feedService: any FeedService
@@ -278,17 +277,15 @@ final class LibraryStore {
                 match: fetchedSubscriptions
             )
 
-            // Progress is the large table, so a count + newest-updatedAt probe gates its refetch.
+            // Progress is the large table, so a probe gates its refetch.
             // Subscriptions have no updatedAt to probe, and adding one is a synced-schema change.
-            let progressProbe = try syncedProgressProbe(modelContext: modelContext)
             let progressRecordsChanged: Bool
-            if progressProbe == lastSyncedProgressProbe {
+            if let didChange = try progressWriter.reloadIfStoreMoved(modelContext: modelContext) {
+                progressRecordsChanged = didChange
+                progressRefetchRevision &+= 1
+            } else {
                 syncedProgressProbeSkipCount += 1
                 progressRecordsChanged = false
-            } else {
-                progressRecordsChanged = try progressWriter.reloadIfChanged(modelContext: modelContext)
-                lastSyncedProgressProbe = progressProbe
-                progressRefetchRevision &+= 1
             }
 
             if activeSubscriptionRecordsChanged {
@@ -326,21 +323,6 @@ final class LibraryStore {
     func republishRecreatedSyncedRecords(modelContext: ModelContext) throws {
         subscriptions = try modelContext.fetch(activeSubscriptionsDescriptor())
         try progressWriter.reload(modelContext: modelContext)
-    }
-
-    private struct SyncedProgressProbe: Equatable {
-        var count: Int
-        var latestUpdatedAt: Date?
-    }
-
-    private func syncedProgressProbe(modelContext: ModelContext) throws -> SyncedProgressProbe {
-        let count = try modelContext.fetchCount(FetchDescriptor<EpisodeProgressRecord>())
-        var latestDescriptor = FetchDescriptor<EpisodeProgressRecord>(
-            sortBy: [SortDescriptor(\.updatedAt, order: .reverse)]
-        )
-        latestDescriptor.fetchLimit = 1
-        let latestUpdatedAt = try modelContext.fetch(latestDescriptor).first?.updatedAt
-        return SyncedProgressProbe(count: count, latestUpdatedAt: latestUpdatedAt)
     }
 
     func subscribe(
@@ -706,8 +688,9 @@ final class LibraryStore {
 
     func refreshProgressRecords(modelContext: ModelContext) {
         do {
-            try progressWriter.reloadIfChanged(modelContext: modelContext)
-            progressRefetchRevision &+= 1
+            if try progressWriter.reloadIfStoreMoved(modelContext: modelContext) != nil {
+                progressRefetchRevision &+= 1
+            }
         } catch {
             recordFailure(error)
         }
@@ -767,7 +750,6 @@ final class LibraryStore {
         podcastCacheByFeedURL.removeAll()
         artworkPreviewOverridesByEpisodeID.removeAll()
         artworkPreviewOverridesByFeedURL.removeAll()
-        lastSyncedProgressProbe = nil
         newEpisodeReferenceDate = now()
         newEpisodeCutoffByFeedURL.removeAll()
         preloadedLatestReleaseDateByPodcastID = nil
@@ -1142,7 +1124,10 @@ final class LibraryStore {
             feedURLStrings: feedURLStrings,
             feedService: feedService,
             localCache: localCache,
-            intent: .interactive
+            intent: .interactive,
+            // A show removed by another device leaves its cache and validators here, and a
+            // not-modified answer has no feed to subscribe with.
+            usesStoredValidators: false
         ) { fetchResult in
             try Task.checkCancellation()
             try self.writeGeneration.ensureCurrent(generation)
@@ -1471,8 +1456,9 @@ final class LibraryStore {
         var claims: [String: String] = [:]
         claims.reserveCapacity(episodes.count)
         var ambiguousEpisodeIDs: Set<String> = []
+        var canonicalFeedURLs = CanonicalFeedURLMemo()
         for episode in episodes {
-            let feedURL = URLCanonicalizer.canonicalString(forRawString: episode.podcastID)
+            let feedURL = canonicalFeedURLs.canonicalString(forRawString: episode.podcastID)
             if let existing = claims[episode.episodeID], existing != feedURL {
                 ambiguousEpisodeIDs.insert(episode.episodeID)
             } else {

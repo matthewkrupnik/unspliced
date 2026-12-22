@@ -101,7 +101,7 @@ struct AdFreePassChargingCatchUpTests {
 }
 
 @MainActor
-private final class FakeChargingScheduler: ChargingCatchUpScheduling {
+final class FakeChargingScheduler: ChargingCatchUpScheduling {
     private(set) var submitCount = 0
     private(set) var cancelCount = 0
     private var onLaunch: (@MainActor @Sendable (any ChargingCatchUpTaskHandle) -> Void)?
@@ -128,7 +128,7 @@ private final class FakeChargingScheduler: ChargingCatchUpScheduling {
 }
 
 @MainActor
-private final class FakeChargingHandle: ChargingCatchUpTaskHandle {
+final class FakeChargingHandle: ChargingCatchUpTaskHandle {
     private(set) var completion: Bool?
     private(set) var completionCount = 0
     private var expirationHandler: (@Sendable () -> Void)?

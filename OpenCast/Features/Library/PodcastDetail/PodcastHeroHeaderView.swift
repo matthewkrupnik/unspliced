@@ -15,7 +15,9 @@ struct PodcastHeroHeaderView: View {
     let primaryAction: PodcastPrimaryAction?
     let onPlay: (EpisodeListItemSnapshot) -> Void
     let onPreviewResolved: (ArtworkPreview) -> Void
-    var onTitleMaxYChange: (CGFloat) -> Void = { _ in }
+    /// The toolbar's bottom edge in global coordinates.
+    let barBottomY: CGFloat
+    let onTitleUnderBarChange: (Bool) -> Void
 
     var body: some View {
         VStack(spacing: 16) {
@@ -48,10 +50,12 @@ struct PodcastHeroHeaderView: View {
                 }
             }
             .accessibilityElement(children: .combine)
-            .onGeometryChange(for: CGFloat.self) { proxy in
-                proxy.frame(in: .global).maxY
-            } action: { maxY in
-                onTitleMaxYChange(maxY)
+            // Reports only the crossing: the position changes on every scroll
+            // frame, and the page's body builds its whole episode list.
+            .onGeometryChange(for: Bool.self) { [barBottomY = barBottomY] proxy in
+                proxy.frame(in: .global).maxY < barBottomY
+            } action: { isUnderBar in
+                onTitleUnderBarChange(isUnderBar)
             }
 
             PodcastHeaderMetadataView(
@@ -64,12 +68,22 @@ struct PodcastHeroHeaderView: View {
                 notificationHealth: notificationHealth
             )
 
-            PodcastDescriptionView(summary: podcast?.summary.map(HTMLPlainText.collapsedText(from:)) ?? "")
+            PodcastSummaryView(html: podcast?.summary)
 
             if let primaryAction {
                 PodcastPrimaryActionButton(action: primaryAction, onPlay: onPlay)
             }
         }
         .frame(maxWidth: .infinity)
+    }
+}
+
+/// Holds only the summary, so SwiftUI skips its HTML parse while the header
+/// around it updates.
+private struct PodcastSummaryView: View {
+    let html: String?
+
+    var body: some View {
+        PodcastDescriptionView(summary: html.map(HTMLPlainText.collapsedText(from:)) ?? "")
     }
 }

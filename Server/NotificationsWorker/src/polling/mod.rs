@@ -2,7 +2,7 @@
 #[cfg(target_arch = "wasm32")]
 mod cleanup;
 #[cfg(target_arch = "wasm32")]
-mod dispatch;
+pub(crate) mod dispatch;
 #[cfg(target_arch = "wasm32")]
 mod execute;
 #[cfg(target_arch = "wasm32")]

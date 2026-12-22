@@ -23,7 +23,8 @@ enum FeedRefreshFetcher {
         feedURLString: String,
         feedService: any FeedService,
         localCache: any LocalLibraryCacheStore,
-        intent: FeedPreparationIntent = .interactive
+        intent: FeedPreparationIntent = .interactive,
+        usesStoredValidators: Bool = true
     ) async -> Result {
         guard let feedURL = URL(string: feedURLString),
               feedURL.scheme != nil,
@@ -37,7 +38,9 @@ enum FeedRefreshFetcher {
 
         do {
             let canonicalFeedURL = URLCanonicalizer.canonicalString(forRawString: feedURLString)
-            let storedValidators = (try? await localCache.feedValidators(forPodcastID: canonicalFeedURL)) ?? nil
+            let storedValidators = usesStoredValidators
+                ? (try? await localCache.feedValidators(forPodcastID: canonicalFeedURL)) ?? nil
+                : nil
             let outcome = try await feedService.prepareFeed(
                 at: feedURL,
                 validators: storedValidators,
@@ -65,6 +68,7 @@ enum FeedRefreshFetcher {
         feedService: any FeedService,
         localCache: any LocalLibraryCacheStore,
         intent: FeedPreparationIntent = .interactive,
+        usesStoredValidators: Bool = true,
         apply: (Result) async throws -> Void
     ) async throws {
         try await withThrowingTaskGroup(of: Result.self) { group in
@@ -78,7 +82,8 @@ enum FeedRefreshFetcher {
                         feedURLString: feedURLString,
                         feedService: feedService,
                         localCache: localCache,
-                        intent: intent
+                        intent: intent,
+                        usesStoredValidators: usesStoredValidators
                     )
                 }
             }

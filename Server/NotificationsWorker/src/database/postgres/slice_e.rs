@@ -126,8 +126,10 @@ const READ_TERMINAL_EVENTS: &str = r#"SELECT source,event_id FROM n_event WHERE 
 // member of, so a grouped delivery goes with its last member. One statement:
 // the n_delivery_member foreign-key check runs at the statement's end, after
 // the CTE's deletions. The outer DELETE reads the pre-statement snapshot, so
-// it excludes this event's own members instead of relying on the CTE.
-const RETIRE_DELIVERIES: &str = "WITH gone AS (DELETE FROM n_delivery_member WHERE source=$1 AND event_id=$2 RETURNING delivery_id) DELETE FROM n_delivery d WHERE (d.source=$1 AND d.event_id=$2 OR d.delivery_id IN(SELECT delivery_id FROM gone)) AND d.state NOT IN('pending','leased','uncertain','poisoned') AND NOT EXISTS(SELECT 1 FROM n_delivery_member m WHERE m.delivery_id=d.delivery_id AND NOT(m.source=$1 AND m.event_id=$2))";
+// it excludes this event's own members instead of relying on the CTE. Both
+// sets are one IN: an OR of a column test and a subquery can use no index, so
+// it would scan n_delivery under the gate.
+const RETIRE_DELIVERIES: &str = "WITH gone AS (DELETE FROM n_delivery_member WHERE source=$1 AND event_id=$2 RETURNING delivery_id) DELETE FROM n_delivery d WHERE d.delivery_id IN(SELECT delivery_id FROM gone UNION SELECT delivery_id FROM n_delivery WHERE source=$1 AND event_id=$2) AND d.state NOT IN('pending','leased','uncertain','poisoned') AND NOT EXISTS(SELECT 1 FROM n_delivery_member m WHERE m.delivery_id=d.delivery_id AND NOT(m.source=$1 AND m.event_id=$2))";
 
 fn live(alias: &str) -> String {
     // A reused page is protected by *any* live manifest, not only its original

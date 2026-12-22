@@ -14,6 +14,17 @@ enum SheetDestination: Identifiable {
     case transcriptRecap(episodeID: String, kind: TranscriptRecapWindowKind, playhead: TimeInterval)
     case transcriptAsk(episodeID: String)
 
+    /// Whether a route opened from outside the app may dismiss this sheet.
+    /// Onboarding has to be finished, and dismissing an import cancels it.
+    var yieldsToOpenedRoute: Bool {
+        switch self {
+        case .onboarding, .importOPMLFile:
+            false
+        default:
+            true
+        }
+    }
+
     var id: String {
         switch self {
         case .addByFeedURL:

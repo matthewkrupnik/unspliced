@@ -23,7 +23,8 @@ struct PodcastDetailView: View {
     @State private var isSearchPresented = false
     @State private var searchSession = EpisodeSearchSession()
     @State private var sheetDestination: SheetDestination?
-    @State private var heroTitleMaxY: CGFloat?
+    /// Whether the hero's show name has scrolled up under the toolbar.
+    @State private var isHeroTitleUnderBar = false
     @State private var listContentTopY: CGFloat = 0
     /// This visit's settings: the episode search, shown or not.
     @State private var visit = PodcastDetailVisit()
@@ -92,12 +93,8 @@ struct PodcastDetailView: View {
         podcastCache.flatMap { appModel.library.artworkPreview(for: $0) }
     }
 
-    /// True once the hero's show name has scrolled up under the toolbar.
     private var showsCompactTitle: Bool {
-        guard !isSearchVisible, let heroTitleMaxY else {
-            return false
-        }
-        return heroTitleMaxY < listContentTopY
+        !isSearchVisible && isHeroTitleUnderBar
     }
 
     private var hasSearchQuery: Bool {
@@ -168,7 +165,8 @@ struct PodcastDetailView: View {
                                     primaryAction: model.primaryAction,
                                     onPlay: playPrimaryAction,
                                     onPreviewResolved: updatePodcastArtworkPreview,
-                                    onTitleMaxYChange: { heroTitleMaxY = $0 }
+                                    barBottomY: listContentTopY,
+                                    onTitleUnderBarChange: { isHeroTitleUnderBar = $0 }
                                 )
                                 if let reason = appModel.library.incompleteFeeds[feedURL] {
                                     IncompleteFeedNotice(reason: reason, isRefreshing: isRefreshing) {

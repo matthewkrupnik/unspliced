@@ -29,6 +29,7 @@ final class EpisodeTranscriptImprovementCoordinator {
     private let transcriptions: EpisodeTranscriptionStore
     @ObservationIgnored private var runTask: Task<Void, Never>?
     @ObservationIgnored private var activeRunID: UUID?
+    @ObservationIgnored private var activeReservation: EpisodeTranscriptionWorkCoordinator.LocalReservation?
 
     init(
         appleSpeechAssets: AppleSpeechAssetStore,
@@ -72,6 +73,7 @@ final class EpisodeTranscriptImprovementCoordinator {
         episodeID = episode.episodeID
         phase = .installingAssets
         activeRunID = runID
+        activeReservation = localReservation
         runTask = Task { [weak self] in
             await self?.run(
                 runID: runID,
@@ -94,7 +96,14 @@ final class EpisodeTranscriptImprovementCoordinator {
             transcriptions.cancelTranscription(episodeID: episodeID, modelContext: modelContext)
         }
         runTask?.cancel()
+        runTask = nil
         activeRunID = nil
+        // An asset install ignores the cancellation, so the stopped run may hold the reservation
+        // for minutes; its own release is then a no-op.
+        if let activeReservation {
+            transcriptions.releaseLocalWork(activeReservation)
+        }
+        activeReservation = nil
         phase = .idle
         episodeID = nil
     }
@@ -112,6 +121,7 @@ final class EpisodeTranscriptImprovementCoordinator {
         let task = runTask
         runTask = nil
         activeRunID = nil
+        activeReservation = nil
         phase = .idle
         episodeID = nil
         task?.cancel()
@@ -130,6 +140,7 @@ final class EpisodeTranscriptImprovementCoordinator {
             transcriptions.releaseLocalWork(localReservation)
             if activeRunID == runID {
                 activeRunID = nil
+                activeReservation = nil
                 runTask = nil
             }
         }

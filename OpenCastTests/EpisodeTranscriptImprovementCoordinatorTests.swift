@@ -142,11 +142,133 @@ struct EpisodeTranscriptImprovementCoordinatorTests {
         #expect(await waitUntil { !harness.transcriptions.hasActiveJob })
     }
 
-    /// Builds a completed Whisper transcript, then hands back a coordinator
-    /// whose improve attempt streams are test-driven.
-    private func makeHarness(
-        improveStream: @escaping @MainActor (EpisodeTranscriptionRunRequest) -> AsyncThrowingStream<EpisodeTranscriptionRunEvent, Error>
-    ) async throws -> (
+    @Test("Improve runs again after Stop during the transcription")
+    func improveRunsAgainAfterStopDuringTranscription() async throws {
+        let script = ImproveScript()
+        let harness = try await makeHarness { request in
+            script.hangs ? hangingStream() : completedStream(for: request)
+        }
+        start(harness)
+        #expect(await waitUntil { harness.transcriber.requests.count == 2 })
+        harness.coordinator.cancel(modelContext: harness.context)
+        script.hangs = false
+
+        // The stopped job still owns the transcription store, so this start is
+        // turned away, but only until that job is gone.
+        start(harness)
+        #expect(!harness.coordinator.isRunning)
+        #expect(await waitUntil { !harness.transcriptions.hasActiveJob })
+
+        start(harness)
+        #expect(await waitUntil { harness.coordinator.phase == .completed })
+        #expect(harness.coordinator.episodeID == harness.episode.episodeID)
+        #expect(!harness.transcriptions.holdsWorkReservation(forEpisodeID: harness.episode.episodeID))
+        #expect(harness.transcriber.requests.map(\.engine) == [.whisper, .appleSpeech, .appleSpeech])
+    }
+
+    @Test("Improve starts again at once after Stop during the asset install, and the stopped run leaves it alone")
+    func improveStartsAgainAfterStopDuringAssetInstall() async throws {
+        let provider = FakeAppleSpeechAssetProvider(statusesByLocaleIdentifier: ["en_US": .supported])
+        provider.makeInstallGate()
+        let harness = try await makeHarness(assetProvider: provider) { request in
+            completedStream(for: request)
+        }
+        start(harness)
+        #expect(await waitUntil { provider.installRequests.count == 1 })
+        harness.coordinator.cancel(modelContext: harness.context)
+        #expect(harness.coordinator.phase == .idle)
+        #expect(!harness.transcriptions.holdsWorkReservation(forEpisodeID: harness.episode.episodeID))
+
+        start(harness)
+        #expect(harness.coordinator.phase == .installingAssets)
+        #expect(harness.transcriptions.holdsWorkReservation(forEpisodeID: harness.episode.episodeID))
+
+        // Lets both runs past the shared install; the stopped one unwinds.
+        provider.installGate?.finish()
+        #expect(await waitUntil { harness.coordinator.phase == .completed })
+        #expect(harness.coordinator.episodeID == harness.episode.episodeID)
+        #expect(await waitUntil {
+            !harness.transcriptions.holdsWorkReservation(forEpisodeID: harness.episode.episodeID)
+        })
+        #expect(harness.transcriber.requests.map(\.engine) == [.whisper, .appleSpeech])
+    }
+
+    @Test("A failure stays with its episode until an improve of another episode replaces it")
+    func improveOfAnotherEpisodeReplacesFailure() async throws {
+        let otherEpisode = makeEpisode(episodeID: UUID().uuidString)
+        let harness = try await makeHarness { request in
+            if request.engine == .whisper {
+                completedStream(for: request)
+            } else if request.sourceAudioURL == otherEpisode.audioURL {
+                hangingStream()
+            } else {
+                failingStream(message: "Deterministic improve failure")
+            }
+        }
+        let otherFileURL = harness.localFileURL.deletingLastPathComponent()
+            .appending(path: "\(otherEpisode.episodeID).mp3")
+        try Data("other improvement audio".utf8).write(to: otherFileURL, options: .atomic)
+        let otherDownloadRecord = EpisodeDownloadRecord(
+            episodeID: otherEpisode.episodeID,
+            podcastID: otherEpisode.podcastID,
+            sourceAudioURL: otherEpisode.audioURL ?? "",
+            localRelativePath: "EpisodeDownloads/\(otherEpisode.episodeID).mp3",
+            state: .completed,
+            bytesReceived: 10,
+            bytesExpected: 10
+        )
+        harness.context.insert(otherDownloadRecord)
+        harness.transcriptions.startTranscription(
+            otherEpisode,
+            downloadRecord: otherDownloadRecord,
+            localFileURL: otherFileURL,
+            engine: .whisper,
+            modelIdentity: EpisodeTranscriptionModelIdentity(
+                modelIdentifier: OpenCastWhisperModel.parakeetV2.rawValue,
+                version: OpenCastWhisperModel.parakeetV2.defaultRemoteVersion,
+                treeSHA256: String(repeating: "b", count: 64)
+            ),
+            languageCode: "en",
+            modelContext: harness.context
+        )
+        #expect(await waitUntil {
+            harness.transcriptions.record(for: otherEpisode.episodeID)?.state == .completed
+                && !harness.transcriptions.hasActiveJob
+        })
+
+        start(harness)
+        #expect(await waitUntil { harness.coordinator.phase == .failed("Deterministic improve failure") })
+        #expect(harness.coordinator.episodeID == harness.episode.episodeID)
+        // What the menu asks, for any episode.
+        #expect(!harness.coordinator.isRunning)
+        #expect(await waitUntil { !harness.transcriptions.hasActiveJob })
+
+        harness.coordinator.start(
+            episode: otherEpisode,
+            downloadRecord: otherDownloadRecord,
+            localFileURL: otherFileURL,
+            podcastLanguageCode: nil,
+            modelContext: harness.context
+        )
+        #expect(harness.coordinator.isRunning)
+        #expect(harness.coordinator.episodeID == otherEpisode.episodeID)
+        #expect(await waitUntil { harness.coordinator.phase == .transcribing })
+
+        harness.coordinator.cancel(modelContext: harness.context)
+        #expect(await waitUntil { !harness.transcriptions.hasActiveJob })
+    }
+
+    private func start(_ harness: ImprovementHarness) {
+        harness.coordinator.start(
+            episode: harness.episode,
+            downloadRecord: harness.downloadRecord,
+            localFileURL: harness.localFileURL,
+            podcastLanguageCode: nil,
+            modelContext: harness.context
+        )
+    }
+
+    private typealias ImprovementHarness = (
         context: ModelContext,
         episode: EpisodeListItemSnapshot,
         downloadRecord: EpisodeDownloadRecord,
@@ -155,7 +277,14 @@ struct EpisodeTranscriptImprovementCoordinatorTests {
         transcriber: EpisodeTranscriptionRequestTestTranscriber,
         coordinator: EpisodeTranscriptImprovementCoordinator,
         priorModelIdentifier: String
-    ) {
+    )
+
+    /// Builds a completed Whisper transcript, then hands back a coordinator
+    /// whose improve attempt streams are test-driven.
+    private func makeHarness(
+        assetProvider: FakeAppleSpeechAssetProvider = FakeAppleSpeechAssetProvider(),
+        improveStream: @escaping @MainActor (EpisodeTranscriptionRunRequest) -> AsyncThrowingStream<EpisodeTranscriptionRunEvent, Error>
+    ) async throws -> ImprovementHarness {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)
         let context = ModelContext(container)
         let directory = FileManager.default.temporaryDirectory
@@ -210,7 +339,7 @@ struct EpisodeTranscriptImprovementCoordinatorTests {
         }
 
         let coordinator = EpisodeTranscriptImprovementCoordinator(
-            appleSpeechAssets: AppleSpeechAssetStore(provider: FakeAppleSpeechAssetProvider()),
+            appleSpeechAssets: AppleSpeechAssetStore(provider: assetProvider),
             transcriptions: transcriptions
         )
         return (
@@ -224,6 +353,12 @@ struct EpisodeTranscriptImprovementCoordinatorTests {
             priorRecord.modelIdentifier
         )
     }
+}
+
+/// What the improve attempts do, for a test that changes it midway.
+@MainActor
+private final class ImproveScript {
+    var hangs = true
 }
 
 private enum ImprovementHarnessError: Error {

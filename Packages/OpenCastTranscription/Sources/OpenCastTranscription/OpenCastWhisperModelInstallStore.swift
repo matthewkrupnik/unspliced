@@ -8,6 +8,8 @@ public struct OpenCastWhisperModelInstallStore: Sendable, Equatable {
     /// A model found here is installed and never downloaded.
     public var bundledRootDirectory: URL?
     private static let receiptFileName = ".opencast-install.json"
+    /// Groups this process's staging directories, so cleanup can tell them from abandoned ones.
+    private static let processStagingName = UUID().uuidString
 
     public init(
         rootDirectory: URL = Self.defaultRootDirectory(),
@@ -123,13 +125,15 @@ public struct OpenCastWhisperModelInstallStore: Sendable, Equatable {
 
     func makeStagingDirectory() throws -> URL {
         try Self.excludeFromBackup(at: rootDirectory)
-        let stagingRoot = rootDirectory.appending(path: ".staging")
+        let stagingRoot = stagingRoot
         try FileManager.default.createDirectory(
             at: stagingRoot,
             withIntermediateDirectories: true
         )
         try Self.excludeFromBackup(at: stagingRoot)
-        let stagingDirectory = stagingRoot.appending(path: UUID().uuidString)
+        let stagingDirectory = stagingRoot
+            .appending(path: Self.processStagingName)
+            .appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(
             at: stagingDirectory,
             withIntermediateDirectories: true
@@ -180,6 +184,23 @@ public struct OpenCastWhisperModelInstallStore: Sendable, Equatable {
                 try FileManager.default.removeItem(at: directory)
             }
         }
+    }
+
+    /// Deletes what installs in earlier processes left staged. Nothing resumes a staged download.
+    /// Safe while an install runs in this process.
+    @concurrent
+    public func deleteAbandonedStagingDirectories() async {
+        let directories = try? FileManager.default.contentsOfDirectory(
+            at: stagingRoot,
+            includingPropertiesForKeys: nil
+        )
+        for directory in directories ?? [] where directory.lastPathComponent != Self.processStagingName {
+            try? FileManager.default.removeItem(at: directory)
+        }
+    }
+
+    private var stagingRoot: URL {
+        rootDirectory.appending(path: ".staging")
     }
 
     private func validReceipt(

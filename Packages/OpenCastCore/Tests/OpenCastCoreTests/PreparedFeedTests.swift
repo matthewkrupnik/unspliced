@@ -532,26 +532,84 @@ struct PreparedFeedTests {
         _ = try await request.value
     }
 
-    @Test func cancelledServiceQueueNeverStartsThirdTransfer() async throws {
+    @Test func slowHostsDoNotBlockAnotherFeed() async throws {
         let client = SuspendedFeedTestClient()
         let service = DefaultFeedService(httpClient: client)
-        let first = Task { try await service.prepareFeed(at: feedURL) }
-        let second = Task { try await service.prepareFeed(at: feedURL) }
-        defer { first.cancel(); second.cancel() }
+        let slow = (0..<4).map { _ in Task { try await service.prepareFeed(at: feedURL) } }
+        defer { slow.forEach { $0.cancel() } }
         let deadline = ContinuousClock.now.advanced(by: .seconds(60))
         while await client.started < 2, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(2))
         }
-        #expect(await client.started == 2)
+
+        let finished = Mutex(false)
+        let healthy = Task {
+            let outcome = try await DefaultFeedService(httpClient: InstantFeedTestClient()).prepareFeed(at: feedURL)
+            finished.withLock { $0 = true }
+            return outcome
+        }
+        let healthyDeadline = ContinuousClock.now.advanced(by: .seconds(60))
+        while !finished.withLock({ $0 }), ContinuousClock.now < healthyDeadline {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(finished.withLock { $0 })
+        healthy.cancel()
+        #expect(try await healthy.value.feed?.episodeCount == 1)
+    }
+
+    /// The parse stays bounded: with both slots taken, a downloaded feed waits, and cancelling it
+    /// there leaves the slots usable.
+    @Test func downloadedFeedWaitsForAPreparationSlot() async throws {
+        try await FeedPreparationGate.shared.acquire()
+        try await FeedPreparationGate.shared.acquire()
+        let client = InstantFeedTestClient()
+        let service = DefaultFeedService(httpClient: client)
+        let finished = Mutex(0)
+        let waiting = Task {
+            let outcome = try await service.prepareFeed(at: feedURL)
+            finished.withLock { $0 += 1 }
+            return outcome
+        }
+        let cancelled = Task {
+            let outcome = try await service.prepareFeed(at: feedURL)
+            finished.withLock { $0 += 1 }
+            return outcome
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        while await client.served < 2, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(await client.served == 2)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(finished.withLock { $0 } == 0)
+
+        cancelled.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await cancelled.value }
+        await FeedPreparationGate.shared.release()
+        await FeedPreparationGate.shared.release()
+        #expect(try await waiting.value.feed?.episodeCount == 1)
+    }
+
+    @Test func cancelledServiceQueueNeverStartsTransferPastTheLimit() async throws {
+        let limit = 8
+        let client = SuspendedFeedTestClient()
+        let service = DefaultFeedService(httpClient: client)
+        let admitted = (0..<limit).map { _ in Task { try await service.prepareFeed(at: feedURL) } }
+        defer { admitted.forEach { $0.cancel() } }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        while await client.started < limit, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(await client.started == limit)
         let queued = Task { try await service.prepareFeed(at: feedURL) }
         try await Task.sleep(for: .milliseconds(20))
         queued.cancel()
         await #expect(throws: CancellationError.self) { _ = try await queued.value }
-        #expect(await client.started == 2)
-        first.cancel()
-        second.cancel()
-        await #expect(throws: CancellationError.self) { _ = try await first.value }
-        await #expect(throws: CancellationError.self) { _ = try await second.value }
+        #expect(await client.started == limit)
+        for task in admitted { task.cancel() }
+        for task in admitted {
+            await #expect(throws: CancellationError.self) { _ = try await task.value }
+        }
     }
 
     @Test func oversizedCDATAAndDepthKeepOnlyCompletedItems() async throws {
@@ -807,6 +865,24 @@ private actor CompatibilitySnapshotService: FeedService {
     func releaseFetch() {
         fetchRelease?.resume()
         fetchRelease = nil
+    }
+}
+
+private actor InstantFeedTestClient: OpenCastHTTPClient {
+    private(set) var served = 0
+
+    func data(for request: URLRequest) async throws -> OpenCastHTTPResult {
+        served += 1
+        return OpenCastHTTPResult(
+            data: Data("<rss><channel><title>Quick</title><item><guid>1</guid><title>One</title></item></channel></rss>".utf8),
+            response: OpenCastHTTPResponse(
+                url: request.url,
+                mimeType: "application/rss+xml",
+                expectedContentLength: -1,
+                statusCode: 200,
+                headers: [:]
+            )
+        )
     }
 }
 

@@ -250,8 +250,14 @@ final class DownloadStore {
     }
 
     /// On `false` the reason is in `lastErrorMessage(for:)` until a later start clears it.
+    /// `requiresUnmeteredNetwork` is for automatic downloads under Wi-Fi Only; it isn't stored, so
+    /// any later resume or retry runs on every network, as the user's own.
     @discardableResult
-    func startDownload(for episode: EpisodeListItemSnapshot, modelContext: ModelContext) -> Bool {
+    func startDownload(
+        for episode: EpisodeListItemSnapshot,
+        requiresUnmeteredNetwork: Bool = false,
+        modelContext: ModelContext
+    ) -> Bool {
         do {
             if let record = record(for: episode.episodeID),
                record.state == .paused || record.state == .failed {
@@ -277,6 +283,7 @@ final class DownloadStore {
                 episodeID: episode.episodeID,
                 podcastID: episode.podcastID,
                 sourceAudioURL: sourceURL.absoluteString,
+                requiresUnmeteredNetwork: requiresUnmeteredNetwork,
                 modelContext: modelContext
             )
             applyDisplayMetadata(from: episode, to: record)
@@ -291,6 +298,10 @@ final class DownloadStore {
     }
 
     func pauseDownload(episodeID: String, modelContext: ModelContext) {
+        if downloadTasks[episodeID] == nil {
+            pauseDetachedDownload(episodeID: episodeID, modelContext: modelContext)
+            return
+        }
         guard record(for: episodeID)?.state == .downloading,
               let task = downloadTasks[episodeID],
               let token = downloadTaskTokens[episodeID],
@@ -301,6 +312,41 @@ final class DownloadStore {
 
         pauseRequestedEpisodeIDs.insert(episodeID)
         task.cancel()
+    }
+
+    /// Pauses a download an earlier process left on the background session. Like any background
+    /// download it keeps no partial, so it pauses at zero bytes.
+    private func pauseDetachedDownload(episodeID: String, modelContext: ModelContext) {
+        guard let record = record(for: episodeID), record.state == .downloading else {
+            return
+        }
+
+        cancelDetachedDownload(episodeID: episodeID)
+        do {
+            guard try fileStore.finishedBackgroundDownloadURL(episodeID: episodeID) == nil else {
+                // Its bytes are all in: too late to pause.
+                Task {
+                    await adoptFinishedBackgroundDownloads(modelContext: modelContext)
+                }
+                return
+            }
+            try fileStore.removeTemporaryFiles(episodeID: episodeID)
+            try fileStore.removePausedPartial(episodeID: episodeID)
+            record.state = .paused
+            record.bytesReceived = 0
+            record.errorMessage = nil
+            record.updatedAt = .now
+            clearTransientProgress(episodeID: episodeID)
+            try commit(episodeID: episodeID, modelContext: modelContext, resort: true)
+            lastErrorMessage = nil
+            lastErrorEpisodeID = nil
+        } catch {
+            recordFailure(error, episodeID: episodeID)
+        }
+    }
+
+    private func cancelDetachedDownload(episodeID: String) {
+        downloader.cancelDetachedDownloads(stems: [fileStore.safeStem(episodeID: episodeID)])
     }
 
     func resumeDownload(episodeID: String, modelContext: ModelContext) {
@@ -447,6 +493,7 @@ final class DownloadStore {
         downloadTasks[episodeID]?.cancel()
         downloadTasks[episodeID] = nil
         downloadTaskTokens[episodeID] = nil
+        cancelDetachedDownload(episodeID: episodeID)
         clearTransientProgress(episodeID: episodeID)
         pauseRequestedEpisodeIDs.remove(episodeID)
         stateChanges.notify()
@@ -546,6 +593,7 @@ final class DownloadStore {
         downloadTaskTokens.removeAll()
         progressCheckpoints.removeAll()
         pauseRequestedEpisodeIDs.removeAll()
+        downloader.cancelDetachedDownloads(stems: nil)
 
         for record in try fetchRecords(modelContext: modelContext) {
             modelContext.delete(record)
@@ -588,6 +636,7 @@ final class DownloadStore {
         downloadTasks[oldEpisodeID]?.cancel()
         downloadTasks[oldEpisodeID] = nil
         downloadTaskTokens[oldEpisodeID] = nil
+        cancelDetachedDownload(episodeID: oldEpisodeID)
         clearTransientProgress(episodeID: oldEpisodeID)
         pauseRequestedEpisodeIDs.remove(oldEpisodeID)
 
@@ -709,6 +758,7 @@ final class DownloadStore {
         episodeID: String,
         podcastID: String,
         sourceAudioURL: String,
+        requiresUnmeteredNetwork: Bool = false,
         modelContext: ModelContext
     ) throws -> EpisodeDownloadRecord {
         guard let sourceURL = URL(string: sourceAudioURL) else {
@@ -718,6 +768,7 @@ final class DownloadStore {
         downloadTasks[episodeID]?.cancel()
         downloadTasks[episodeID] = nil
         downloadTaskTokens[episodeID] = nil
+        cancelDetachedDownload(episodeID: episodeID)
         pauseRequestedEpisodeIDs.remove(episodeID)
         clearTransientProgress(episodeID: episodeID)
         stateChanges.notify()
@@ -753,6 +804,7 @@ final class DownloadStore {
             temporaryURL: temporaryURL,
             relativePath: relativePath,
             resume: nil,
+            requiresUnmeteredNetwork: requiresUnmeteredNetwork,
             modelContext: modelContext
         )
         return record
@@ -765,6 +817,7 @@ final class DownloadStore {
         temporaryURL: URL,
         relativePath: String,
         resume: EpisodeDownloadResumeContext?,
+        requiresUnmeteredNetwork: Bool = false,
         modelContext: ModelContext
     ) -> Task<Void, Never> {
         Task { [weak self] in
@@ -775,6 +828,7 @@ final class DownloadStore {
                 temporaryURL: temporaryURL,
                 relativePath: relativePath,
                 resume: resume,
+                requiresUnmeteredNetwork: requiresUnmeteredNetwork,
                 modelContext: modelContext
             )
         }
@@ -875,21 +929,55 @@ final class DownloadStore {
 
     /// Completes each unfinished record whose download a background session
     /// finished after the process that started it ended, as a finished
-    /// download would: hashed, saved, then `onDownloadCompleted`. Runs after
-    /// every load, and when the session reports such a file while the app
-    /// runs.
+    /// download would: hashed, saved, then `onDownloadCompleted`. Fails each
+    /// one whose download failed there. Runs after every load, and when the
+    /// session reports such a file or failure while the app runs.
     func adoptFinishedBackgroundDownloads(modelContext: ModelContext) async {
-        let candidates = records.filter { $0.state != .completed && downloadTasks[$0.episodeID] == nil }
-        for candidate in candidates {
-            let episodeID = candidate.episodeID
+        let candidateIDs = records
+            .filter { $0.state != .completed && downloadTasks[$0.episodeID] == nil }
+            .map(\.episodeID)
+        for episodeID in candidateIDs {
+            // Hashing an earlier file suspends, so this one may be gone or restarted by now.
+            guard downloadTasks[episodeID] == nil,
+                  let candidate = record(for: episodeID),
+                  candidate.state != .completed
+            else {
+                continue
+            }
             do {
-                guard let finishedURL = try fileStore.finishedBackgroundDownloadURL(episodeID: episodeID),
-                      let sourceURL = URL(string: candidate.sourceAudioURL)
-                else {
+                guard let finishedURL = try fileStore.finishedBackgroundDownloadURL(episodeID: episodeID) else {
+                    if candidate.state == .downloading,
+                       let error = downloader.takeDetachedFailure(stem: fileStore.safeStem(episodeID: episodeID)) {
+                        try failDetachedDownload(candidate, error: error, modelContext: modelContext)
+                    }
                     continue
                 }
-                let relativePath = candidate.localRelativePath
-                    ?? fileStore.relativePath(episodeID: episodeID, sourceAudioURL: sourceURL)
+                guard let sourceURL = URL(string: candidate.sourceAudioURL) else {
+                    continue
+                }
+                do {
+                    try EpisodeDownloadAudioFormat.validate(fileAt: finishedURL, mimeType: nil)
+                } catch EpisodeDownloadError.notAudio {
+                    try fileStore.removeItemIfPresent(at: finishedURL)
+                    try failDetachedDownload(
+                        candidate,
+                        error: EpisodeDownloadError.notAudio,
+                        modelContext: modelContext
+                    )
+                    continue
+                }
+                // A changed name is saved before the move, as `settleCompletedRelativePath` does.
+                let relativePath = fileStore.settledRelativePath(
+                    episodeID: episodeID,
+                    sourceAudioURL: sourceURL,
+                    responseMetadata: nil,
+                    fileURL: finishedURL
+                )
+                if candidate.localRelativePath != relativePath {
+                    candidate.localRelativePath = relativePath
+                    candidate.updatedAt = .now
+                    try commit(episodeID: episodeID, modelContext: modelContext)
+                }
                 try fileStore.moveCompletedDownload(from: finishedURL, relativePath: relativePath)
                 let fileSize = try fileStore.fileSize(relativePath: relativePath)
                 let sourceFileSHA256 = try await OpenCastSHA256.hashFileOffCaller(
@@ -921,6 +1009,20 @@ final class DownloadStore {
         }
     }
 
+    private func failDetachedDownload(
+        _ record: EpisodeDownloadRecord,
+        error: any Error,
+        modelContext: ModelContext
+    ) throws {
+        record.state = .failed
+        record.sourceFileSHA256 = ""
+        record.errorMessage = error.localizedDescription
+        record.updatedAt = .now
+        clearTransientProgress(episodeID: record.episodeID)
+        try commit(episodeID: record.episodeID, modelContext: modelContext, resort: true)
+        recordFailure(error, episodeID: record.episodeID)
+    }
+
     private func runDownload(
         episodeID: String,
         token: String,
@@ -928,6 +1030,7 @@ final class DownloadStore {
         temporaryURL: URL,
         relativePath: String,
         resume: EpisodeDownloadResumeContext?,
+        requiresUnmeteredNetwork: Bool,
         modelContext: ModelContext
     ) async {
         defer {
@@ -946,6 +1049,7 @@ final class DownloadStore {
                 from: sourceURL,
                 to: temporaryURL,
                 resume: resume,
+                requiresUnmeteredNetwork: requiresUnmeteredNetwork,
                 onResponseMetadata: { [weak self] metadata in
                     self?.updateResponseMetadata(
                         episodeID: episodeID,
@@ -969,6 +1073,10 @@ final class DownloadStore {
                 return
             }
             finishingDownloadTokens.insert(token)
+            try EpisodeDownloadAudioFormat.validate(
+                fileAt: temporaryURL,
+                mimeType: responseMetadataByToken[token]?.mimeType
+            )
 
             let completedRelativePath = try settleCompletedRelativePath(
                 episodeID: episodeID,
@@ -999,6 +1107,15 @@ final class DownloadStore {
                 token: token,
                 sourceURL: sourceURL,
                 temporaryURL: temporaryURL,
+                modelContext: modelContext
+            )
+        } catch EpisodeDownloadError.notAudio {
+            // Never kept as a partial: a retry would append to it.
+            try? fileStore.removeItemIfPresent(at: temporaryURL)
+            failDownload(
+                episodeID: episodeID,
+                token: token,
+                error: EpisodeDownloadError.notAudio,
                 modelContext: modelContext
             )
         } catch {
@@ -1120,6 +1237,10 @@ final class DownloadStore {
                 if let temporaryFileSize = try fileSizeIfPresent(at: temporaryURL),
                    temporaryFileSize == bytesExpected,
                    let relativePath = record.localRelativePath {
+                    try EpisodeDownloadAudioFormat.validate(
+                        fileAt: temporaryURL,
+                        mimeType: responseMetadataByToken[token]?.mimeType
+                    )
                     let completedRelativePath = try settleCompletedRelativePath(
                         episodeID: episodeID,
                         token: token,
@@ -1344,6 +1465,7 @@ final class DownloadStore {
         downloadTasks[episode.episodeID]?.cancel()
         downloadTasks[episode.episodeID] = nil
         downloadTaskTokens[episode.episodeID] = nil
+        cancelDetachedDownload(episodeID: episode.episodeID)
         pauseRequestedEpisodeIDs.remove(episode.episodeID)
         clearTransientProgress(episodeID: episode.episodeID)
         try fileStore.removeTemporaryFiles(episodeID: episode.episodeID)
@@ -1407,6 +1529,10 @@ final class DownloadStore {
         }
         stateChanges.notify()
 
+        // Before the files go: a detached download that finishes first leaves one.
+        downloader.cancelDetachedDownloads(
+            stems: Set(cleanups.map { fileStore.safeStem(episodeID: $0.episodeID) })
+        )
         for cleanup in cleanups {
             do {
                 try fileStore.removeTemporaryFiles(episodeID: cleanup.episodeID)

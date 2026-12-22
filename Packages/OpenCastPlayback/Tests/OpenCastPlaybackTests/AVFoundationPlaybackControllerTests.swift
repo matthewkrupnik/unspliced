@@ -1780,6 +1780,7 @@ struct AVFoundationPlaybackControllerTests {
         ])
         var callbackCount = 0
         controller.setEpisodeFinishedHandler { _, _ in callbackCount += 1 }
+        controller.play()
 
         controller.handleObservedPlaybackPosition(79, duration: 100)
         controller.handleObservedPlaybackPosition(80, duration: 100)
@@ -1788,6 +1789,185 @@ struct AVFoundationPlaybackControllerTests {
         #expect(controller.snapshot.state == .paused)
         #expect(controller.snapshot.position == 100)
         #expect(controller.lastAutoSkipEvent == PlaybackAutoSkipEvent(zoneID: 7, sequence: 1))
+    }
+
+    @Test(
+        "A paused episode in a zone that reaches the outro stays put, and play skips and finishes it",
+        arguments: ["zonesInstalled", "autoSkipEnabled", "lateTick"]
+    )
+    func pausedAutoSkipAcrossOutroWaitsForPlay(trigger: String) throws {
+        let controller = AVFoundationPlaybackController()
+        defer { controller.unload() }
+        try controller.load(
+            episode(duration: 100),
+            boundaries: PlaybackEpisodeBoundaries(skipOutroSeconds: 10)
+        )
+        var callbackPolicies: [PlaybackCompletionPolicy] = []
+        controller.setEpisodeFinishedHandler { _, policy in callbackPolicies.append(policy) }
+        let zone = PlaybackSkipZone(id: 7, startTime: 80, endTime: 95)
+
+        switch trigger {
+        case "zonesInstalled":
+            controller.handleObservedPlaybackPosition(85, duration: 100)
+            controller.setSkipZones([zone])
+        case "autoSkipEnabled":
+            controller.setAutoSkipEnabled(false)
+            controller.handleObservedPlaybackPosition(85, duration: 100)
+            controller.setSkipZones([zone])
+            controller.setAutoSkipEnabled(true)
+        default:
+            controller.setSkipZones([zone])
+            controller.handleObservedPlaybackPosition(79, duration: 100)
+            controller.handleObservedPlaybackPosition(85, duration: 100)
+        }
+
+        #expect(callbackPolicies.isEmpty)
+        #expect(controller.snapshot.state == .paused)
+        #expect(controller.snapshot.position == 85)
+        #expect(controller.lastAutoSkipEvent == nil)
+
+        controller.play()
+
+        #expect(callbackPolicies == [.advanceIfQueued])
+        #expect(controller.snapshot.state == .paused)
+        #expect(controller.snapshot.position == 100)
+        #expect(controller.lastAutoSkipEvent == PlaybackAutoSkipEvent(zoneID: 7, sequence: 1))
+    }
+
+    @Test("Play that finishes the episode leaves the next one its handler started alone")
+    func playFinishingAtOutroKeepsTheNextEpisode() throws {
+        let controller = AVFoundationPlaybackController()
+        defer { controller.unload() }
+        try controller.load(
+            episode(id: "first", duration: 100),
+            boundaries: PlaybackEpisodeBoundaries(skipOutroSeconds: 10)
+        )
+        var finishedIDs: [String] = []
+        var revisionAfterNextStarted: UInt64?
+        controller.setEpisodeFinishedHandler { finished, _ in
+            finishedIDs.append(finished.id.rawValue)
+            try? controller.load(episode(id: "second", duration: 60))
+            controller.play()
+            revisionAfterNextStarted = controller.playbackIntentRevision
+        }
+        controller.handleObservedPlaybackPosition(85, duration: 100)
+        controller.setSkipZones([PlaybackSkipZone(id: 7, startTime: 80, endTime: 95)])
+        #expect(finishedIDs.isEmpty)
+
+        controller.play()
+
+        #expect(finishedIDs == ["first"])
+        #expect(controller.currentEpisode?.id.rawValue == "second")
+        #expect(controller.snapshot.position == 0)
+        #expect(controller.snapshot.state != .paused)
+        #expect(controller.playbackIntentRevision == revisionAfterNextStarted)
+    }
+
+    @Test("Zones that reach the outro, installed during an interruption, finish the episode only once it resumes")
+    func autoSkipAcrossOutroWaitsOutAnInterruption() throws {
+        let controller = AVFoundationPlaybackController()
+        defer { controller.unload() }
+        try controller.load(
+            episode(duration: 100),
+            boundaries: PlaybackEpisodeBoundaries(skipOutroSeconds: 10)
+        )
+        var callbackCount = 0
+        controller.setEpisodeFinishedHandler { _, _ in callbackCount += 1 }
+        controller.play()
+        controller.handleObservedPlaybackPosition(85, duration: 100)
+        controller.handleAudioSessionInterruptionBegan()
+
+        controller.setSkipZones([PlaybackSkipZone(id: 7, startTime: 80, endTime: 95)])
+        #expect(callbackCount == 0)
+        #expect(controller.snapshot.position == 85)
+
+        controller.handleAudioSessionInterruptionEnded(shouldResume: true)
+
+        #expect(callbackCount == 1)
+        #expect(controller.snapshot.position == 100)
+    }
+
+    @Test(
+        "A paused seek landing in a zone that reaches the outro waits for play",
+        arguments: ["restore", "skipButton"]
+    )
+    func pausedLandingBeforeOutroWaitsForPlay(landing: String) async throws {
+        try await AVFoundationPlaybackTestGate.acquire()
+        defer { AVFoundationPlaybackTestGate.release() }
+        let fixtureURL = try VoiceBoostAudioFixture.writeSine(
+            fileExtension: "m4a",
+            settings: VoiceBoostAudioFixture.aacSettings(),
+            duration: 10
+        )
+        let controller = AVFoundationPlaybackController()
+        defer {
+            controller.unload()
+            try? FileManager.default.removeItem(at: fixtureURL)
+        }
+        var events: [String] = []
+        controller.setEventLogHandler { events.append($0) }
+        var callbackCount = 0
+        controller.setEpisodeFinishedHandler { _, _ in callbackCount += 1 }
+        var current = episode(duration: 10)
+        current.audioURL = fixtureURL
+        try controller.load(
+            current,
+            startPosition: landing == "restore" ? 6 : 0,
+            boundaries: PlaybackEpisodeBoundaries(skipOutroSeconds: 3)
+        )
+        controller.setSkipZones([PlaybackSkipZone(id: 7, startTime: 5, endTime: 9)])
+        if landing == "skipButton" {
+            controller.skip(by: 6)
+        }
+        try await waitUntil { events.contains { $0.contains("seek completed target=6.000") } }
+
+        #expect(callbackCount == 0)
+        #expect(abs(controller.snapshot.position - 6) < 0.1)
+        #expect(controller.lastAutoSkipEvent == nil)
+
+        controller.play()
+
+        #expect(callbackCount == 1)
+        #expect(controller.snapshot.position == controller.snapshot.duration)
+        #expect(controller.lastAutoSkipEvent == PlaybackAutoSkipEvent(zoneID: 7, sequence: 1))
+    }
+
+    @Test(
+        "A scrub into a zone that reaches the outro plays from there, whether or not it landed before play",
+        arguments: [true, false]
+    )
+    func scrubBeforeOutroThenPlayDoesNotFinish(landsBeforePlay: Bool) async throws {
+        try await AVFoundationPlaybackTestGate.acquire()
+        defer { AVFoundationPlaybackTestGate.release() }
+        let fixtureURL = try VoiceBoostAudioFixture.writeSine(
+            fileExtension: "m4a",
+            settings: VoiceBoostAudioFixture.aacSettings(),
+            duration: 30
+        )
+        let controller = AVFoundationPlaybackController()
+        defer {
+            controller.unload()
+            try? FileManager.default.removeItem(at: fixtureURL)
+        }
+        var events: [String] = []
+        controller.setEventLogHandler { events.append($0) }
+        var callbackCount = 0
+        controller.setEpisodeFinishedHandler { _, _ in callbackCount += 1 }
+        var current = episode(duration: 30)
+        current.audioURL = fixtureURL
+        try controller.load(current, boundaries: PlaybackEpisodeBoundaries(skipOutroSeconds: 3))
+        controller.setSkipZones([PlaybackSkipZone(id: 7, startTime: 5, endTime: 29)])
+
+        controller.seek(to: 6, intent: .scrub)
+        if landsBeforePlay {
+            try await waitUntil { events.contains { $0.contains("seek completed target=6.000") } }
+        }
+        controller.play()
+        try await waitUntil { events.contains { $0.contains("seek completed target=6.000") } }
+
+        #expect(callbackCount == 0)
+        #expect(controller.lastAutoSkipEvent == nil)
+        #expect(controller.snapshot.position < 27)
     }
 
     @Test

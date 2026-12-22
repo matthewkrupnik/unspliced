@@ -16,6 +16,15 @@ struct ForegroundMaintenanceGate {
         hasObservedRemoteChangeSinceLastPass = false
     }
 
+    /// Launch setup's own load and repair count as the first pass, unless a
+    /// remote change arrived while they ran: it can have missed them.
+    mutating func recordInitialSetup(at date: Date = .now) {
+        guard !hasObservedRemoteChangeSinceLastPass else {
+            return
+        }
+        recordCompletedPass(at: date)
+    }
+
     func shouldRunMaintenancePass(now: Date = .now) -> Bool {
         guard let lastCompletedPassAt else {
             return true

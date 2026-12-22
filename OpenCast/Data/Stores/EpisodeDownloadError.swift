@@ -8,6 +8,7 @@ enum EpisodeDownloadError: LocalizedError {
     case interrupted
     case invalidHTTPStatus(Int)
     case unsupportedContentEncoding
+    case notAudio
 
     var errorDescription: String? {
         switch self {
@@ -25,6 +26,8 @@ enum EpisodeDownloadError: LocalizedError {
             "The server returned HTTP \(statusCode)."
         case .unsupportedContentEncoding:
             "The server encoded the audio response in a form that cannot be resumed safely."
+        case .notAudio:
+            "The server did not send an audio file for this episode."
         }
     }
 }

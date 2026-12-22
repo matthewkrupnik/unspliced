@@ -1184,15 +1184,10 @@ async fn send_apns_request(
             apns_error: None,
         });
     }
-    let result = match crate::delivery::send::diagnostic(
-        db,
-        env,
-        install_id,
-        &device.device_token_hash,
-        request,
-    )
-    .await?
-    {
+    let (outcome, paused) =
+        crate::delivery::send::diagnostic(db, env, install_id, &device.device_token_hash, request)
+            .await?;
+    let result = match outcome {
         Some(outcome) => ApnsSendResult {
             apns_status: Some(outcome.status),
             apns_id: outcome.apns_id,
@@ -1204,7 +1199,7 @@ async fn send_apns_request(
             apns_error: Some("fetch_failed".into()),
         },
     };
-    record_push_send_attempt(
+    let recorded = record_push_send_attempt(
         db,
         PushSendAttempt {
             install_id,
@@ -1214,7 +1209,11 @@ async fn send_apns_request(
             now,
         },
     )
-    .await?;
+    .await;
+    if let Some(reason) = paused {
+        crate::delivery::send::alert_paused(env, reason).await;
+    }
+    recorded?;
 
     Ok(TestPushResponse {
         message: if result.apns_status == Some(200) {
