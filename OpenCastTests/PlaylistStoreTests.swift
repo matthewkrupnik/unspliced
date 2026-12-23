@@ -974,6 +974,137 @@ struct PlaylistStoreTests {
         #expect(ghostRows.map(\.itemID) == ["ghost-item"])
     }
 
+    @Test("An edit writes only its own field over another device's unloaded edits, and publishes both")
+    func editKeepsUnloadedSyncedEdits() throws {
+        let fixture = try makeFixture()
+        let playlist = try #require(
+            fixture.store.create(name: "Commute", tint: .teal, modelContext: fixture.context)
+        )
+        let syncedRule = PlaylistRule(status: .played)
+        try editBehindStore(playlist.playlistID, fixture: fixture) { record in
+            record.name = "Evening"
+            record.ruleJSON = syncedRule.encodedJSON()
+            record.hidesPlayed = true
+        }
+
+        #expect(fixture.store.setTint(.purple, for: playlist.playlistID, modelContext: fixture.context))
+
+        let afterTint = try #require(try storedPlaylists(in: ModelContext(fixture.container)).first)
+        #expect(afterTint.name == "Evening")
+        #expect(afterTint.ruleJSON == syncedRule.encodedJSON())
+        #expect(afterTint.hidesPlayed)
+        #expect(afterTint.tintKey == PlaylistTint.purple.rawValue)
+        #expect(afterTint.updatedAt == fixture.probe.latestDate)
+        let published = try #require(fixture.store.playlists.first)
+        #expect(published.name == "Evening")
+        #expect(published.rule == syncedRule)
+        #expect(published.hidesPlayed)
+        #expect(published.tint == .purple)
+        // The rename the edit published is still reported once, for the donations under the old name.
+        #expect(fixture.store.reload(modelContext: fixture.context).renamedPlaylistIDs == [playlist.playlistID])
+        #expect(fixture.store.reload(modelContext: fixture.context) == PlaylistReloadChange())
+
+        try editBehindStore(playlist.playlistID, fixture: fixture) { $0.tintKey = PlaylistTint.red.rawValue }
+        #expect(fixture.store.rename(playlist.playlistID, to: "Night", modelContext: fixture.context))
+        try editBehindStore(playlist.playlistID, fixture: fixture) { $0.name = "Dawn" }
+        #expect(fixture.store.setRule(.default, for: playlist.playlistID, modelContext: fixture.context))
+
+        let afterRule = try #require(try storedPlaylists(in: ModelContext(fixture.container)).first)
+        #expect(afterRule.name == "Dawn")
+        #expect(afterRule.tintKey == PlaylistTint.red.rawValue)
+        #expect(afterRule.ruleJSON == PlaylistRule.default.encodedJSON())
+    }
+
+    @Test("Housekeeping on a rule gives way to an unloaded synced rule and saves nothing")
+    func housekeepingKeepsUnloadedSyncedRule() throws {
+        let fixture = try makeFixture()
+        let rule = PlaylistRule(status: .unplayed, manualOrder: ["a", "b"])
+        let playlist = try #require(fixture.store.create(name: "Commute", rule: rule, modelContext: fixture.context))
+        let syncedRule = PlaylistRule(status: .unplayed, manualOrder: ["c", "a", "b"])
+        try editBehindStore(playlist.playlistID, fixture: fixture) { $0.ruleJSON = syncedRule.encodedJSON() }
+        let saveCount = fixture.probe.saveCount
+        let pruned = PlaylistRule(status: .unplayed, manualOrder: ["b"])
+
+        fixture.store.setRule(pruned, for: playlist.playlistID, isEdit: false, modelContext: fixture.context)
+
+        #expect(fixture.probe.saveCount == saveCount)
+        #expect(!fixture.context.hasChanges)
+        #expect(fixture.store.playlists.first?.rule == syncedRule)
+        #expect(try storedPlaylists(in: ModelContext(fixture.container)).first?.ruleJSON == syncedRule.encodedJSON())
+
+        // Derived from the stored rule, it saves without counting as an edit.
+        #expect(fixture.store.setRule(pruned, for: playlist.playlistID, isEdit: false, modelContext: fixture.context))
+        let stored = try #require(try storedPlaylists(in: ModelContext(fixture.container)).first)
+        #expect(stored.ruleJSON == pruned.encodedJSON())
+        #expect(stored.updatedAt == playlist.updatedAt)
+    }
+
+    @Test("A new rule never overwrites a newer version's rule that no reload has published")
+    func setRuleKeepsUnloadedUnreadableRule() throws {
+        let fixture = try makeFixture()
+        let playlist = try #require(fixture.store.create(name: "Commute", modelContext: fixture.context))
+        let newerRuleJSON = #"{"version":2,"clauses":[]}"#
+        try editBehindStore(playlist.playlistID, fixture: fixture) { $0.ruleJSON = newerRuleJSON }
+
+        let didSetRule = fixture.store.setRule(
+            PlaylistRule(status: .played),
+            for: playlist.playlistID,
+            modelContext: fixture.context
+        )
+
+        #expect(!didSetRule)
+        #expect(fixture.store.lastErrorMessage == "These rules need a newer version of the app.")
+        #expect(try storedPlaylists(in: ModelContext(fixture.container)).first?.ruleJSON == newerRuleJSON)
+        #expect(fixture.store.playlists.first?.hasUnreadableRule == true)
+    }
+
+    @Test("An edit leaves twin rows in agreement, on the fresher copy's content")
+    func editKeepsTwinsInAgreement() throws {
+        let fixture = try makeFixture()
+        let older = Date(timeIntervalSince1970: 1_775_000_000)
+        for (name, offset, dedupeUUID) in [
+            ("Listed", 0.0, Self.firstDedupeUUID), ("Fresher", 60.0, Self.lastDedupeUUID)
+        ] {
+            fixture.context.insert(
+                PlaylistRecord(
+                    playlistID: "twin",
+                    name: name,
+                    kind: .smart,
+                    createdAt: older,
+                    updatedAt: older.addingTimeInterval(offset),
+                    dedupeUUID: dedupeUUID
+                )
+            )
+        }
+        try fixture.context.save()
+        fixture.store.load(modelContext: fixture.context)
+
+        #expect(fixture.store.setTint(.purple, for: "twin", modelContext: fixture.context))
+
+        let stored = try storedPlaylists(in: ModelContext(fixture.container))
+        #expect(stored.map(\.name) == ["Fresher", "Fresher"])
+        #expect(stored.map(\.tintKey) == [PlaylistTint.purple.rawValue, PlaylistTint.purple.rawValue])
+        #expect(Set(stored.map(\.updatedAt)) == [fixture.probe.latestDate])
+        #expect(fixture.store.playlists.map(\.name) == ["Fresher"])
+    }
+
+    /// Another device's edit that has synced into the store but not into memory.
+    private func editBehindStore(
+        _ playlistID: String,
+        fixture: (
+            store: PlaylistStore,
+            probe: PlaylistStoreProbe,
+            context: ModelContext,
+            container: ModelContainer
+        ),
+        _ edit: (PlaylistRecord) -> Void
+    ) throws {
+        let syncContext = ModelContext(fixture.container)
+        let record = try #require(try storedPlaylists(in: syncContext).first { $0.playlistID == playlistID })
+        edit(record)
+        try syncContext.save()
+    }
+
     private static let march = Date(timeIntervalSince1970: 1_772_452_800)
     /// Below and above every uppercase `UUID().uuidString`, so a hand-made
     /// twin loses or wins against a row the store minted.

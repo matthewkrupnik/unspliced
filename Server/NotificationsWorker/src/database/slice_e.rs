@@ -359,7 +359,7 @@ pub(super) mod readback {
         RetireJobInterests { before, .. } => (vec![("n_job_interest", "register_before<?1")], vec![integer(*before)]),
         PruneFeeds { .. } => (vec![("n_interest", "1=1"), ("n_feed", "1=1")], vec![]),
         ExpireFeedHistory { now, .. } => (vec![("n_observation", "feed_id IN(SELECT feed_id FROM n_feed WHERE no_interest_since<=?1-2592000)"), ("n_episode_release", "feed_id IN(SELECT feed_id FROM n_feed WHERE no_interest_since<=?1-2592000)"), ("n_feed", "feed_id IN(SELECT feed_id FROM n_feed WHERE no_interest_since<=?1-2592000)")], vec![integer(*now)]),
-        ExpireOutbox { now, .. } => (vec![("n_outbox", "source='feed_polling' AND expires_at<=?1")], vec![integer(*now)]),
+        ExpireOutbox { now, .. } => (vec![("n_outbox", "source='feed_polling' AND expires_at<=?1"), ("n_episode_release", "expires_at<=?1")], vec![integer(*now)]),
         ScrubOutbox { now, .. } => (vec![("n_outbox", "source='feed_polling' AND expires_at<=?1")], vec![integer(*now)]),
         RetireOutbox { now, .. } => (vec![("n_outbox", "source='feed_polling' AND expires_at<=?1-604800")], vec![integer(*now)]),
         RetireReleases { now, .. } => (vec![("n_episode_release", "expires_at<=?1-604800")], vec![integer(*now)]),

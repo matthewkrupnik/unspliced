@@ -57,6 +57,73 @@ struct AppleSpeechAssetStoreTests {
         #expect(store.state == .ready(installedLocaleIdentifiers: ["en_US"]))
     }
 
+    @Test("A refresh that an install overtakes leaves the install progress in place")
+    func refreshOvertakenByInstallKeepsProgress() async throws {
+        let provider = FakeAppleSpeechAssetProvider(statusesByLocaleIdentifier: ["en_US": .supported])
+        provider.makeInstallGate()
+        provider.holdsInstalledLocales = true
+        let store = makeStore(provider: provider)
+        let refreshTask = Task { await store.refresh() }
+        #expect(await waitUntil { provider.heldInstalledLocales.count == 1 })
+        provider.holdsInstalledLocales = false
+
+        let installTask = Task {
+            try await store.ensureInstalledAssets(forLanguageCode: "en-US")
+        }
+        #expect(await waitUntil {
+            store.state == .installing(localeIdentifier: "en_US", fractionCompleted: 0.5)
+        })
+        provider.releaseInstalledLocales(at: 0)
+        await refreshTask.value
+
+        #expect(store.state == .installing(localeIdentifier: "en_US", fractionCompleted: 0.5))
+        provider.retainedProgress?(0.75)
+        #expect(await waitUntil {
+            store.state == .installing(localeIdentifier: "en_US", fractionCompleted: 0.75)
+        })
+
+        provider.installGate?.yield()
+        provider.installGate?.finish()
+        _ = try await installTask.value
+        #expect(store.state == .ready(installedLocaleIdentifiers: ["en_US"]))
+    }
+
+    @Test("A refresh does not publish its older list over an install that finished meanwhile")
+    func refreshOvertakenByFinishedInstallKeepsInstalledLocale() async throws {
+        let provider = FakeAppleSpeechAssetProvider(statusesByLocaleIdentifier: ["en_US": .supported])
+        provider.holdsInstalledLocales = true
+        let store = makeStore(provider: provider)
+        let refreshTask = Task { await store.refresh() }
+        #expect(await waitUntil { provider.heldInstalledLocales.count == 1 })
+        provider.holdsInstalledLocales = false
+
+        _ = try await store.ensureInstalledAssets(forLanguageCode: "en-US")
+        provider.releaseInstalledLocales(at: 0)
+        await refreshTask.value
+
+        #expect(store.state == .ready(installedLocaleIdentifiers: ["en_US"]))
+    }
+
+    @Test("Overlapping refreshes end on the newest list in either order", arguments: [true, false])
+    func overlappingRefreshesEndReady(newestFinishesFirst: Bool) async {
+        let provider = FakeAppleSpeechAssetProvider(statusesByLocaleIdentifier: ["en_US": .supported])
+        provider.holdsInstalledLocales = true
+        let store = makeStore(provider: provider)
+        let older = Task { await store.refresh() }
+        #expect(await waitUntil { provider.heldInstalledLocales.count == 1 })
+        provider.statusesByLocaleIdentifier["en_US"] = .installed
+        let newer = Task { await store.refresh() }
+        #expect(await waitUntil { provider.heldInstalledLocales.count == 2 })
+
+        provider.releaseInstalledLocales(at: newestFinishesFirst ? 1 : 0)
+        await (newestFinishesFirst ? newer : older).value
+        provider.releaseInstalledLocales(at: 0)
+        await older.value
+        await newer.value
+
+        #expect(store.state == .ready(installedLocaleIdentifiers: ["en_US"]))
+    }
+
     @Test("A retained provider progress callback does not retain the completed store")
     func retainedProgressReleasesStore() async throws {
         let provider = FakeAppleSpeechAssetProvider(statusesByLocaleIdentifier: ["en_US": .supported])

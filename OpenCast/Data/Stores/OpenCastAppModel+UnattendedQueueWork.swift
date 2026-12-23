@@ -9,6 +9,12 @@ extension OpenCastAppModel {
         autoDownloads.isForeground
     }
 
+    /// For notifications: `isAnySceneActive` is true before any scene reports, which would silence
+    /// a background launch, where none ever does.
+    var isAppOnScreen: Bool {
+        autoDownloads.hasActiveScene
+    }
+
     var unattendedQueueWorkPolicy: AdFreePassUnattendedWorkPolicy {
         AdFreePassUnattendedWorkPolicy(
             isAnySceneActive: isAnySceneActive,

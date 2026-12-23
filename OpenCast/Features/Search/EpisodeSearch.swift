@@ -132,13 +132,6 @@ enum EpisodeSearch {
             guard let episode = episodesByID[hit.episodeID] else {
                 return nil
             }
-            let snippet: AttributedString? = hit.snippet.map {
-                highlightedText(
-                    $0,
-                    terms: hit.snippetHighlightTerms,
-                    baseForegroundColor: .secondary
-                )
-            }
             return EpisodeSearchResult(
                 episode: episode,
                 highlightedTitle: highlightedText(
@@ -150,7 +143,13 @@ enum EpisodeSearch {
                     terms: hit.podcastTitleHighlightTerms,
                     baseForegroundColor: .secondary
                 ),
-                snippet: snippet,
+                snippet: hit.snippet.map {
+                    highlightedText(
+                        $0,
+                        terms: hit.snippetHighlightTerms,
+                        baseForegroundColor: .secondary
+                    )
+                },
                 transcriptStartTime: hit.transcriptStartTime
             )
         }

@@ -69,6 +69,86 @@ struct SmartSpeedPlaybackTests {
         try await waitUntil { controller.position > 1.3 }
     }
 
+    @Test("The level meter is installed only while playback diagnostics are on")
+    func levelMeterFollowsPlaybackDiagnostics() async throws {
+        try await AVFoundationPlaybackTestGate.acquire()
+        defer { AVFoundationPlaybackTestGate.release() }
+        let url = try Self.writeFixture()
+        defer { Self.remove(url) }
+        let controller = AVFoundationPlaybackController()
+        defer { controller.unload() }
+        var events: [String] = []
+        controller.setEventLogHandler { events.append($0) }
+        controller.setVoiceBoostEnabled(false)
+        controller.setSmartSpeedEnabled(true)
+        var current = episode(duration: nil)
+        current.audioURL = url
+        try controller.load(current)
+        try await waitUntil { events.contains { $0.contains("smart speed trimmed") } }
+
+        func hasTap() throws -> Bool {
+            let item = try #require(controller.currentItemForTesting)
+            try #require(item.asset is AVComposition)
+            return item.audioMix?.inputParameters.first?.audioTapProcessor != nil
+        }
+        #expect(try !hasTap())
+
+        // Toggling Smart Speed installs the next item.
+        controller.setPlaybackDiagnosticsEnabled(true)
+        controller.setSmartSpeedEnabled(false)
+        controller.setSmartSpeedEnabled(true)
+        #expect(try hasTap())
+
+        controller.setPlaybackDiagnosticsEnabled(false)
+        controller.setSmartSpeedEnabled(false)
+        controller.setSmartSpeedEnabled(true)
+        #expect(try !hasTap())
+    }
+
+    @Test("The level meter reports five-second windows and keeps only the newest ones until they are drained")
+    func levelMeterWindows() throws {
+        let meter = PlaybackLevelMeter()
+        var format = AudioStreamBasicDescription()
+        format.mFormatID = kAudioFormatLinearPCM
+        format.mFormatFlags = kAudioFormatFlagIsFloat
+        format.mBitsPerChannel = 32
+        meter.prepare(format: format)
+        var samples: [Float] = [0.5, -0.5, 0.5, -0.5]
+        func play(from start: Int, seconds: Int) {
+            samples.withUnsafeMutableBufferPointer { pointer in
+                var bufferList = AudioBufferList(
+                    mNumberBuffers: 1,
+                    mBuffers: AudioBuffer(
+                        mNumberChannels: 1,
+                        mDataByteSize: UInt32(pointer.count * MemoryLayout<Float>.size),
+                        mData: UnsafeMutableRawPointer(pointer.baseAddress)
+                    )
+                )
+                for second in start..<(start + seconds) {
+                    meter.accumulate(&bufferList, range: CMTimeRange(
+                        start: CMTime(value: CMTimeValue(second), timescale: 1),
+                        duration: CMTime(value: 1, timescale: 1)
+                    ))
+                }
+            }
+        }
+
+        play(from: 0, seconds: 5)
+        let window = try #require(meter.drainWindows().first)
+        #expect(window.start == 0)
+        #expect(window.end == 5)
+        #expect(abs(window.rmsDB + 6.02) < 0.01)
+        #expect(abs(window.peakDB + 6.02) < 0.01)
+        #expect(meter.drainWindows().isEmpty)
+
+        let limit = PlaybackLevelMeter.maximumPendingWindows
+        play(from: 5, seconds: (limit + 2) * 5)
+        let pending = meter.drainWindows()
+        #expect(pending.count == limit)
+        #expect(pending.first?.start == 15)
+        #expect(pending.last?.end == Double(5 + (limit + 2) * 5))
+    }
+
     @Test("Saved pauses are reused only for the file they were found in")
     func pauseFileMatchesItsDownload() throws {
         let url = try Self.writeFixture()

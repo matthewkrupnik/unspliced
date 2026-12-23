@@ -68,6 +68,7 @@ enum CarPlayBrowseModelBuilder {
         downloadRecords: [EpisodeDownloadRecord],
         episodeListSettings: PodcastEpisodeListSettingsStore,
         nowPlaying: CarPlayNowPlayingState,
+        isLoading: Bool,
         limits: CarPlayListLimits
     ) -> CarPlayBrowseSnapshot {
         let model = PodcastEpisodeListModel.make(
@@ -96,7 +97,7 @@ enum CarPlayBrowseModelBuilder {
             continuationTitle: "More Episodes",
             emptyTitleVariants: ["No Episodes", "None"],
             emptySubtitleVariants: ["No episodes match this show's filter."],
-            isLoading: false,
+            isLoading: isLoading,
             limits: limits
         )
     }
@@ -169,6 +170,7 @@ enum CarPlayBrowseModelBuilder {
         library: LibraryStore,
         downloadRecords: [EpisodeDownloadRecord],
         nowPlaying: CarPlayNowPlayingState,
+        isLoading: Bool,
         limits: CarPlayListLimits
     ) -> CarPlayBrowseSnapshot {
         let downloadedEpisodeIDs = completedDownloadEpisodeIDs(in: downloadRecords)
@@ -191,7 +193,7 @@ enum CarPlayBrowseModelBuilder {
             continuationTitle: "More Episodes",
             emptyTitleVariants: ["Nothing to Play", "Empty"],
             emptySubtitleVariants: ["This playlist has no episodes to play."],
-            isLoading: false,
+            isLoading: isLoading,
             limits: limits
         )
     }

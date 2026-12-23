@@ -11,8 +11,7 @@ nonisolated struct OpenCastEpisodeQuery: EntityStringQuery, IndexedEntityQuery {
 
     @MainActor
     private func resolve(_ identifiers: [String]) async throws -> [OpenCastEpisodeEntity] {
-        _ = try await OpenCastIntentAccess.catalog()
-        let model = OpenCastAppRuntime.shared.appModel
+        let model = try await OpenCastIntentAccess.hydratedAppModel()
         return identifiers.compactMap { id in
             guard let episode = model.episodeSnapshot(for: id), model.library.activePodcastIDs.contains(episode.podcastID) else { return nil }
             return OpenCastEpisodeEntity(episode: episode, show: OpenCastPodcastEntity(id: episode.podcastID, title: episode.podcastTitle))

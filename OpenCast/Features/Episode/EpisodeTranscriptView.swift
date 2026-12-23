@@ -15,6 +15,8 @@ struct EpisodeTranscriptView: View {
     @State private var adAnalysisDocument: EpisodeAdAnalysisDocument?
     @State private var adSpanBySegmentID: [Int: TranscriptAdHighlight] = [:]
     @State private var adAnalysisJobState: EpisodeAdAnalysisJobState = .unavailable("Transcript unavailable.")
+    /// The newest state refresh; an older one still hashing must not publish over it.
+    @State private var adAnalysisRefreshID = 0
     @State private var plainTextExport = ""
     @State private var timestampedTextExport = ""
     @State private var isLoadingDocument = true
@@ -147,11 +149,30 @@ struct EpisodeTranscriptView: View {
         return true
     }
 
-    private func adAnalysisState(for document: EpisodeTranscriptDocument) -> EpisodeAdAnalysisJobState {
-        appModel.adAnalyses.jobState(
+    /// The states that need no transcript hash. A deleted record is one of them, so the view never
+    /// keeps a state holding it while a hash runs.
+    private func immediateAdAnalysisState(for document: EpisodeTranscriptDocument) -> EpisodeAdAnalysisJobState? {
+        if appModel.adAnalyses.isRunning(for: episodeID) {
+            return .running
+        }
+        guard appModel.transcriptions.record(for: episodeID)?.state == .completed else {
+            return .unavailable(EpisodeAdAnalysisError.transcriptNotCompleted.localizedDescription)
+        }
+        guard appModel.adAnalyses.record(for: episodeID) == nil else {
+            return nil
+        }
+        return document.segments.isEmpty ? .unavailable("Transcript has no segments.") : .ready
+    }
+
+    private func adAnalysisState(for document: EpisodeTranscriptDocument) async -> EpisodeAdAnalysisJobState {
+        if let state = immediateAdAnalysisState(for: document) {
+            return state
+        }
+        return await appModel.adAnalyses.episodeDetailState(
             for: document,
-            transcriptState: appModel.transcriptions.record(for: episodeID)?.state
-        )
+            transcriptState: appModel.transcriptions.record(for: episodeID)?.state,
+            analysisDocument: nil
+        ).jobState
     }
 
     // MARK: - Search
@@ -204,6 +225,9 @@ struct EpisodeTranscriptView: View {
             let segments = loaded.segments
             let index = try await TranscriptSearchIndex.build(segments: segments)
             let exports = await Self.buildExports(segments: segments)
+            // Resolved before the transcript appears, so it never opens on a placeholder state.
+            let stateIdentifier = adAnalysisStateIdentifier
+            let jobState = await adAnalysisState(for: loaded)
             try Task.checkCancellation()
             document = loaded
             transcriptLoadRevision += 1
@@ -213,7 +237,12 @@ struct EpisodeTranscriptView: View {
             plainTextExport = exports.plain
             timestampedTextExport = exports.timestamped
             isLoadingDocument = false
-            refreshAdAnalysisDerivedState()
+            adAnalysisRefreshID += 1
+            adAnalysisJobState = jobState
+            adSpanBySegmentID = [:]
+            if stateIdentifier != adAnalysisStateIdentifier {
+                refreshAdAnalysisDerivedState()
+            }
         } catch is CancellationError {
         } catch {
             guard !Task.isCancelled else { return }
@@ -264,20 +293,47 @@ struct EpisodeTranscriptView: View {
     }
 
     private func refreshAdAnalysisDerivedState() {
+        adAnalysisRefreshID += 1
         guard let document else {
             adAnalysisJobState = .unavailable("Transcript unavailable.")
             adSpanBySegmentID = [:]
             return
         }
-        let state = adAnalysisState(for: document)
-        adAnalysisJobState = state
-        adSpanBySegmentID = adSpanLookup(
-            for: document,
-            currentAdAnalysisDocument: loadedCurrentAdAnalysisDocument(
+        if let state = immediateAdAnalysisState(for: document) {
+            adAnalysisJobState = state
+            adSpanBySegmentID = [:]
+            return
+        }
+
+        let refreshID = adAnalysisRefreshID
+        let stateIdentifier = adAnalysisStateIdentifier
+        let analysisDocument = adAnalysisDocument
+        // Until the hash lands, the previous state and highlights stay on screen.
+        Task {
+            let state = await appModel.adAnalyses.episodeDetailState(
                 for: document,
-                state: state
+                transcriptState: appModel.transcriptions.record(for: episodeID)?.state,
+                analysisDocument: analysisDocument
             )
-        )
+            guard refreshID == adAnalysisRefreshID else { return }
+            // Starts over rather than dropping the result: not every change here re-runs a task.
+            guard stateIdentifier == adAnalysisStateIdentifier,
+                  self.document == document,
+                  adAnalysisDocument == analysisDocument
+            else {
+                refreshAdAnalysisDerivedState()
+                return
+            }
+            adAnalysisJobState = state.jobState
+            var currentAnalysisDocument: EpisodeAdAnalysisDocument?
+            if case .completed(_, isStale: false) = state.jobState, state.hasCurrentCompletedAnalysis {
+                currentAnalysisDocument = analysisDocument
+            }
+            adSpanBySegmentID = adSpanLookup(
+                for: document,
+                currentAdAnalysisDocument: currentAnalysisDocument
+            )
+        }
     }
 
     @concurrent
@@ -288,21 +344,6 @@ struct EpisodeTranscriptView: View {
             TranscriptExportBuilder.plainText(from: segments),
             TranscriptExportBuilder.timestampedText(from: segments)
         )
-    }
-
-    private func loadedCurrentAdAnalysisDocument(
-        for transcriptDocument: EpisodeTranscriptDocument,
-        state: EpisodeAdAnalysisJobState
-    ) -> EpisodeAdAnalysisDocument? {
-        guard case .completed(_, isStale: false) = state else {
-            return nil
-        }
-        guard let adAnalysisDocument,
-              appModel.adAnalyses.isCurrentAnalysisDocument(adAnalysisDocument, for: transcriptDocument)
-        else {
-            return nil
-        }
-        return adAnalysisDocument
     }
 
     private func adSpanLookup(

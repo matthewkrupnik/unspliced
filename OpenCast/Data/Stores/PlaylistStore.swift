@@ -36,6 +36,8 @@ final class PlaylistStore {
     /// Re-keys staged by `migrateEpisodeSidecars` until the reconciliation
     /// reports whether its save committed.
     @ObservationIgnored private var stagedIdentityMigration: StagedIdentityMigration?
+    /// Playlists whose synced rename an edit published first; the next reload reports them.
+    @ObservationIgnored private var unreportedRenamedPlaylistIDs: Set<String> = []
 
     init(
         saveSyncedStore: @escaping (ModelContext) throws -> Void,
@@ -72,7 +74,11 @@ final class PlaylistStore {
             return PlaylistReloadChange()
         }
 
-        var change = PlaylistReloadChange(needsRepair: state.needsRepair)
+        var change = PlaylistReloadChange(
+            renamedPlaylistIDs: unreportedRenamedPlaylistIDs,
+            needsRepair: state.needsRepair
+        )
+        unreportedRenamedPlaylistIDs = []
         // A playlist emptied in place keeps an empty entry in memory, while
         // the rows produce no entry at all; neither is a change.
         guard state.playlists != playlists
@@ -91,7 +97,7 @@ final class PlaylistStore {
         )
         change.didChange = true
         change.removedPlaylistIDs = Set(previousNames.keys).subtracting(currentNames.keys)
-        change.renamedPlaylistIDs = Set(
+        change.renamedPlaylistIDs.formUnion(
             currentNames.compactMap { playlistID, name in
                 guard let previousName = previousNames[playlistID], previousName != name else {
                     return nil
@@ -189,7 +195,7 @@ final class PlaylistStore {
     /// A rule this build cannot read is never overwritten, so an older app cannot clobber a newer
     /// version's rule. Housekeeping that is not the listener's edit, such as dropping finished
     /// episodes from a manual order, passes `isEdit: false` to leave `updatedAt` and the
-    /// Recently Updated order alone.
+    /// Recently Updated order alone, and gives way to a stored rule it was not derived from.
     @discardableResult
     func setRule(
         _ rule: PlaylistRule,
@@ -207,7 +213,7 @@ final class PlaylistStore {
             return false
         }
         guard !current.hasUnreadableRule else {
-            lastErrorMessage = "These rules need a newer version of the app."
+            lastErrorMessage = Self.unreadableRuleMessage
             return false
         }
 
@@ -217,16 +223,33 @@ final class PlaylistStore {
         guard normalizedRule != current.rule else {
             return true
         }
-        return updatePlaylist(
+        let didUpdate = updatePlaylist(
             playlistID,
             failure: failure,
             isEdit: isEdit,
             modelContext: modelContext
         ) { summary in
+            guard !summary.hasUnreadableRule,
+                  summary.rule != normalizedRule,
+                  isEdit || summary.rule == current.rule
+            else {
+                return
+            }
             summary.rule = normalizedRule
             summary.ruleJSON = normalizedRule.encodedJSON()
         }
+        guard didUpdate else {
+            return false
+        }
+        // A newer version's rule can sync in after memory last loaded.
+        if playlists.first(where: { $0.playlistID == playlistID })?.hasUnreadableRule == true {
+            lastErrorMessage = Self.unreadableRuleMessage
+            return false
+        }
+        return true
     }
+
+    private static let unreadableRuleMessage = "These rules need a newer version of the app."
 
     @discardableResult
     func delete(_ playlistID: String, modelContext: ModelContext) -> Bool {
@@ -271,6 +294,7 @@ final class PlaylistStore {
         itemsByPlaylistID = [:]
         smartEvaluations.removeAll()
         stagedIdentityMigration = nil
+        unreportedRenamedPlaylistIDs = []
         lastErrorMessage = nil
         onPlaylistsChanged?()
     }
@@ -280,6 +304,8 @@ final class PlaylistStore {
         return lastErrorMessage
     }
 
+    /// Applies `change` to the stored playlist, not to memory: a synced row may already hold another
+    /// device's edit that no reload has published. `change` may run more than once.
     private func updatePlaylist(
         _ playlistID: String,
         failure: String,
@@ -292,9 +318,9 @@ final class PlaylistStore {
             return false
         }
 
-        var updatedSummary = playlists[index]
-        change(&updatedSummary)
-        guard updatedSummary != playlists[index] else {
+        var editedSummary = playlists[index]
+        change(&editedSummary)
+        guard editedSummary != playlists[index] else {
             return true
         }
 
@@ -302,25 +328,45 @@ final class PlaylistStore {
 
         do {
             let records = try fetchPlaylistRecords(playlistID, modelContext: modelContext)
-            guard !records.isEmpty else {
+            // Twins all take the content the next repair pass would keep.
+            guard let source = records.min(by: PlaylistSyncRepairer.isFresherPlaylist),
+                  let listed = Self.listedPlaylist(in: records)
+            else {
                 lastErrorMessage = "\(failure) because the playlist no longer exists."
                 return false
             }
 
-            if isEdit {
-                updatedSummary.updatedAt = now()
+            let items = itemsByPlaylistID[playlistID] ?? []
+            let storedSummary = Self.summary(from: source, items: items)
+            var updatedSummary = storedSummary
+            change(&updatedSummary)
+            let hasChanges = updatedSummary != storedSummary
+            if hasChanges {
+                if isEdit {
+                    updatedSummary.updatedAt = now()
+                }
+                for record in records {
+                    SyncDuplicateRepairer.setIfChanged(record, \.name, updatedSummary.name)
+                    SyncDuplicateRepairer.setIfChanged(record, \.ruleJSON, updatedSummary.ruleJSON)
+                    SyncDuplicateRepairer.setIfChanged(record, \.hidesPlayed, updatedSummary.hidesPlayed)
+                    SyncDuplicateRepairer.setIfChanged(record, \.tintKey, updatedSummary.tintKey)
+                    SyncDuplicateRepairer.setIfChanged(record, \.updatedAt, updatedSummary.updatedAt)
+                }
             }
-            for record in records {
-                record.name = updatedSummary.name
-                record.ruleJSON = updatedSummary.ruleJSON
-                record.hidesPlayed = updatedSummary.hidesPlayed
-                record.tintKey = updatedSummary.tintKey
-                record.updatedAt = updatedSummary.updatedAt
-            }
-            playlists[index] = updatedSummary
+            let publishedSummary = Self.summary(from: listed, items: items)
+            let publishesSyncedRename = publishedSummary.name != previousPlaylists[index].name
+                && publishedSummary.name != editedSummary.name
+            playlists[index] = publishedSummary
             playlists = Self.sorted(playlists, by: sortOrder)
-            try saveSyncedStore(modelContext)
-            didMutate()
+            if hasChanges {
+                try saveSyncedStore(modelContext)
+            }
+            if publishesSyncedRename {
+                unreportedRenamedPlaylistIDs.insert(playlistID)
+            }
+            if hasChanges || playlists != previousPlaylists {
+                didMutate()
+            }
             return true
         } catch {
             modelContext.rollback()

@@ -203,6 +203,7 @@ struct CarPlayBrowseModelBuilderTests {
             downloadRecords: [],
             episodeListSettings: settings,
             nowPlaying: .idle,
+            isLoading: false,
             limits: Self.roomyLimits
         )
 
@@ -218,6 +219,7 @@ struct CarPlayBrowseModelBuilderTests {
             downloadRecords: [],
             episodeListSettings: settings,
             nowPlaying: .idle,
+            isLoading: false,
             limits: Self.roomyLimits
         )
 
@@ -373,6 +375,7 @@ struct CarPlayBrowseModelBuilderTests {
             library: fixture.library,
             downloadRecords: [],
             nowPlaying: .idle,
+            isLoading: false,
             limits: Self.floorLimits
         )
         let empty = CarPlayBrowseModelBuilder.playlistEpisodes(
@@ -382,6 +385,7 @@ struct CarPlayBrowseModelBuilderTests {
             library: fixture.library,
             downloadRecords: [],
             nowPlaying: .idle,
+            isLoading: false,
             limits: Self.floorLimits
         )
 
@@ -403,6 +407,133 @@ struct CarPlayBrowseModelBuilderTests {
         #expect(empty.continuation == nil)
         #expect(empty.emptyTitleVariants.first == "Nothing to Play")
         #expect(empty.emptySubtitleVariants == ["This playlist has no episodes to play."])
+    }
+
+    @Test("A playlist or show opened before the library loads shows Loading, then fills in place")
+    func pushedListsFillOnceTheLibraryLoads() async throws {
+        let fixture = try await OpenCastSystemActionFixture.make()
+        let playlists = try await fixture.seedPlaylists()
+        let model = fixture.model
+        model.playlists.load(modelContext: fixture.context)
+        let row = pushedPlaylistRow(playlistID: playlists.commuteID)
+        let makePlaylist: @MainActor () -> CarPlayBrowseSnapshot = {
+            CarPlayInterfaceCoordinator.playlistSnapshot(for: row, appModel: model, limits: Self.roomyLimits)
+        }
+        let makeShow: @MainActor () -> CarPlayBrowseSnapshot = {
+            CarPlayInterfaceCoordinator.showSnapshot(
+                podcastID: OpenCastSystemActionFixture.feed,
+                title: "A Show",
+                appModel: model,
+                limits: Self.roomyLimits
+            )
+        }
+        let playlist = makePlaylist()
+        let show = makeShow()
+
+        for snapshot in [playlist, show] {
+            #expect(snapshot.sections.isEmpty)
+            #expect(snapshot.emptyTitleVariants == ["Loading…"])
+            #expect(snapshot.showsSpinnerWhileEmpty)
+        }
+
+        let playlistRefresh = refresh(playlist, model: model, makeSnapshot: makePlaylist)
+        let showRefresh = refresh(show, model: model, makeSnapshot: makeShow)
+        await model.ensureCoreStoresLoaded(modelContext: fixture.context)
+
+        let filledPlaylist = try #require(await playlistRefresh.value.last)
+        let filledShow = try #require(await showRefresh.value.last)
+
+        #expect(episodeIDs(in: filledPlaylist) == ["episode-1", "episode-2"])
+        #expect(episodeIDs(in: filledShow) == ["episode-2", "episode-1", "episode-0"])
+    }
+
+    @Test("A Downloaded Only playlist keeps Loading until the downloads load")
+    func downloadedOnlyPushedListWaitsForDownloads() async throws {
+        let directory = URL.temporaryDirectory.appending(path: "carplay-download-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileStore = EpisodeDownloadFileStore(baseDirectory: directory)
+        let fixture = try await OpenCastSystemActionFixture.make(downloads: DownloadStore(fileStore: fileStore))
+        let source = try #require(URL(string: "https://example.com/1.mp3"))
+        let relativePath = fileStore.relativePath(episodeID: "episode-1", sourceAudioURL: source)
+        try fileStore.prepareDownloadsDirectory()
+        _ = try PCM16WAVWriter.write(
+            to: fileStore.fileURL(relativePath: relativePath),
+            durationSeconds: 1
+        ) { _ in 0 }
+        fixture.context.insert(
+            EpisodeDownloadRecord(
+                episodeID: "episode-1",
+                podcastID: OpenCastSystemActionFixture.feed,
+                sourceAudioURL: source.absoluteString,
+                localRelativePath: relativePath,
+                state: .completed
+            )
+        )
+        fixture.context.insert(
+            PlaylistRecord(
+                playlistID: "playlist-downloaded",
+                name: "Downloaded",
+                kind: .smart,
+                ruleJSON: PlaylistRule(downloadedOnly: true).encodedJSON(),
+                createdAt: .now,
+                updatedAt: .now
+            )
+        )
+        try fixture.context.save()
+        let model = fixture.model
+        model.playlists.load(modelContext: fixture.context)
+        let row = pushedPlaylistRow(playlistID: "playlist-downloaded")
+        let makeSnapshot: @MainActor () -> CarPlayBrowseSnapshot = {
+            CarPlayInterfaceCoordinator.playlistSnapshot(for: row, appModel: model, limits: Self.roomyLimits)
+        }
+
+        let refreshed = refresh(makeSnapshot(), model: model, makeSnapshot: makeSnapshot)
+        await model.ensureCoreStoresLoaded(modelContext: fixture.context)
+        let snapshots = await refreshed.value
+
+        #expect(!snapshots.contains { $0.emptyTitleVariants.first == "Nothing to Play" && $0.sections.isEmpty })
+        let filled = try #require(snapshots.last)
+        #expect(episodeIDs(in: filled) == ["episode-1"])
+    }
+
+    @Test("A pushed list that is empty after the library loads says so")
+    func emptyPushedListSettlesAfterLoading() async throws {
+        let fixture = try await OpenCastSystemActionFixture.make()
+        let playlists = try await fixture.seedPlaylists()
+        let model = fixture.model
+        let row = pushedPlaylistRow(playlistID: playlists.emptyID)
+        let makeSnapshot: @MainActor () -> CarPlayBrowseSnapshot = {
+            CarPlayInterfaceCoordinator.playlistSnapshot(for: row, appModel: model, limits: Self.roomyLimits)
+        }
+
+        let refreshed = refresh(makeSnapshot(), model: model, makeSnapshot: makeSnapshot)
+        await model.ensureCoreStoresLoaded(modelContext: fixture.context)
+        let settled = try #require(await refreshed.value.last)
+
+        #expect(settled.sections.isEmpty)
+        #expect(settled.emptyTitleVariants == ["Nothing to Play", "Empty"])
+        #expect(!settled.showsSpinnerWhileEmpty)
+    }
+
+    /// The snapshots a pushed list is updated with until the stores load.
+    private func refresh(
+        _ initial: CarPlayBrowseSnapshot,
+        model: OpenCastAppModel,
+        makeSnapshot: @escaping @MainActor () -> CarPlayBrowseSnapshot
+    ) -> Task<[CarPlayBrowseSnapshot], Never> {
+        Task {
+            var applied: [CarPlayBrowseSnapshot] = []
+            await CarPlayInterfaceCoordinator.refreshUntilLoaded(
+                initial,
+                appModel: model,
+                makeSnapshot: makeSnapshot
+            ) { applied.append($0) }
+            return applied
+        }
+    }
+
+    private func pushedPlaylistRow(playlistID: String) -> CarPlayPlaylistRow {
+        CarPlayPlaylistRow(playlistID: playlistID, title: "Playlist", detailText: nil, tint: .blue)
     }
 
     private func makePlaylistsSnapshot(
@@ -437,6 +568,7 @@ struct CarPlayBrowseModelBuilderTests {
             library: library,
             downloadRecords: downloadRecords,
             nowPlaying: nowPlaying,
+            isLoading: false,
             limits: limits
         )
     }

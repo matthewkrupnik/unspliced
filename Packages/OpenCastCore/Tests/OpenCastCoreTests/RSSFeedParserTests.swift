@@ -38,6 +38,40 @@ struct RSSFeedParserTests {
         #expect(snapshot.podcast.artworkURL?.absoluteString == "https://example.com/artwork.jpg")
     }
 
+    @Test("The iTunes artwork wins over the RSS image in either order, which is only the fallback")
+    func iTunesArtworkWinsOverImageBlock() throws {
+        let iTunesImage = #"<itunes:image href="https://example.com/large.jpg"/>"#
+        let imageBlock = "<image><url>https://example.com/small.jpg</url><title>Show</title></image>"
+        let cases = [
+            (iTunesImage + imageBlock, "https://example.com/large.jpg"),
+            (imageBlock + iTunesImage, "https://example.com/large.jpg"),
+            (imageBlock, "https://example.com/small.jpg")
+        ]
+        for (artwork, expected) in cases {
+            let xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+              <channel>
+                <title>Artwork Order</title>
+                \(artwork)
+                <item>
+                  <title>One</title>
+                  <guid>one</guid>
+                  <enclosure url="https://example.com/one.mp3" type="audio/mpeg" length="1"/>
+                </item>
+              </channel>
+            </rss>
+            """
+            let snapshot = try RSSFeedParser().parse(
+                data: Data(xml.utf8),
+                feedURL: URL(string: "https://example.com/artwork-order.xml")!
+            )
+
+            #expect(snapshot.podcast.artworkURL?.absoluteString == expected)
+            #expect(snapshot.episodes.first?.artworkURL?.absoluteString == expected)
+        }
+    }
+
     @Test("Recovers common, unknown, and bare HTML entities")
     func recoversHTMLEntities() throws {
         let snapshot = try fixtureSnapshot(

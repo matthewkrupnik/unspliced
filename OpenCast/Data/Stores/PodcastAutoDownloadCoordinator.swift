@@ -116,6 +116,11 @@ final class PodcastAutoDownloadCoordinator {
         hasRegisteredScene ? sceneActivity.values.contains(true) : true
     }
 
+    /// Unlike `isForeground`, false until a scene reports: a background launch has none.
+    var hasActiveScene: Bool {
+        sceneActivity.values.contains(true)
+    }
+
     func setScene(_ sceneID: UUID, isActive: Bool) {
         let wasForeground = isForeground
         hasRegisteredScene = true

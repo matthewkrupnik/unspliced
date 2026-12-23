@@ -1,4 +1,5 @@
 import Foundation
+import OpenCastCore
 import SwiftData
 import Testing
 @testable import OpenCast
@@ -54,12 +55,46 @@ struct OpenCastSystemActionTests {
     @Test func catalogLimitsPreserveAmbiguityAndStableIDs() async throws {
         let fixture = try await OpenCastSystemActionFixture.make(episodeCount: 105)
         await fixture.model.ensurePlaybackSurfaceHydrated(modelContext: fixture.context)
-        let catalog = OpenCastEntityCatalog(library: fixture.model.library)
+        let catalog = try await OpenCastEntityCatalog.make(from: .init(library: fixture.model.library))
         #expect(catalog.shows.map(\.id) == [OpenCastSystemActionFixture.feed])
         #expect(catalog.episodes.count == 100)
         #expect(catalog.episodes.first?.id == "episode-104")
         #expect(catalog.episodes.allSatisfy { $0.title == "Shared Title" })
         #expect(OpenCastIndexRevision(catalog: catalog) == OpenCastIndexRevision(catalog: catalog))
+    }
+
+    @Test func catalogOrdersShowsByTitleAndKeepsEachShowsNewestEpisodes() async throws {
+        let fixture = try await OpenCastSystemActionFixture.make(episodeCount: 105)
+        let library = fixture.model.library
+        let otherFeed = "https://example.com/other-actions.xml"
+        let otherID = PodcastID(rawValue: otherFeed)
+        // Dates interleave with the first show's, and two tie.
+        let others = [("other-b", 50.5), ("other-a", 50.5), ("other-new", 200.0)].map { id, published in
+            Episode(id: EpisodeID(rawValue: id), podcastID: otherID, podcastTitle: "0 Show", title: id, publishedAt: Date(timeIntervalSince1970: published), duration: 60, audioURL: URL(string: "https://example.com/\(id).mp3"))
+        }
+        let otherFeedURL = try #require(URL(string: otherFeed))
+        try await library.localCache.upsertCache(from: FeedSnapshot(podcast: Podcast(id: otherID, feedURL: otherFeedURL, title: "0 Show"), episodes: others), refreshedAt: .now)
+        fixture.context.insert(SubscriptionRecord(feedURL: otherFeed, title: "0 Show"))
+        try fixture.context.save()
+        await fixture.model.ensurePlaybackSurfaceHydrated(modelContext: fixture.context)
+
+        let catalog = try await OpenCastEntityCatalog.make(from: .init(library: library))
+
+        #expect(catalog.shows.map(\.id) == [otherFeed, OpenCastSystemActionFixture.feed])
+        #expect(catalog.episodes.prefix(3).map(\.id) == ["other-new", "other-a", "other-b"])
+        #expect(catalog.episodes.prefix(3).allSatisfy { $0.showName == "0 Show" && $0.show?.id == otherFeed })
+        let newestFirstIDs = (5..<105).reversed().map { "episode-\($0)" }
+        #expect(catalog.episodes.dropFirst(3).map(\.id) == newestFirstIDs)
+        #expect(catalog.episodes.dropFirst(3).allSatisfy { $0.showName == "A Show" })
+    }
+
+    @Test func cancelledCatalogBuildStops() async throws {
+        let fixture = try await OpenCastSystemActionFixture.make()
+        await fixture.model.ensurePlaybackSurfaceHydrated(modelContext: fixture.context)
+        let source = OpenCastEntityCatalog.Source(library: fixture.model.library)
+        let task = Task { try await OpenCastEntityCatalog.make(from: source) }
+        task.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
     }
 
     @Test func searchOpensWithBoundedInput() async throws {
@@ -73,7 +108,7 @@ struct OpenCastSystemActionTests {
         let fixture = try await OpenCastSystemActionFixture.make()
         await fixture.model.ensurePlaybackSurfaceHydrated(modelContext: fixture.context)
         await fixture.model.library.unsubscribe(feedURL: OpenCastSystemActionFixture.feed, modelContext: fixture.context)
-        let catalog = OpenCastEntityCatalog(library: fixture.model.library)
+        let catalog = try await OpenCastEntityCatalog.make(from: .init(library: fixture.model.library))
         #expect(catalog.shows.isEmpty)
         #expect(catalog.episodes.isEmpty)
         await #expect(throws: OpenCastSystemActionError.self) {

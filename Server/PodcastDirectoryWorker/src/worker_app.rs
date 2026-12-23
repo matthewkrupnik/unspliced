@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use futures_util::future::Either;
+use futures_util::future::{select, Either};
 use futures_util::StreamExt;
 use worker::{
     console_error, console_log, AbortController, Cache, Context, Date, Delay, Env, Fetch, Headers,
@@ -291,6 +291,17 @@ async fn serve_via_upstream(
     })
 }
 
+struct AbortOnDrop(Option<AbortController>);
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        if let Some(controller) = self.0.take() {
+            controller.abort();
+        }
+    }
+}
+
+/// The deadline covers the whole exchange, the send and the body read, so
+/// prompt headers followed by a stalled body cannot escape it.
 async fn fetch_upstream(
     url: &str,
     api_key: &str,
@@ -318,36 +329,39 @@ async fn fetch_upstream(
 
     let controller = AbortController::default();
     let signal = controller.signal();
-    let fetch = Fetch::Request(request);
-    let fetch_future = fetch.send_with_signal(&signal);
-    let timeout = Delay::from(Duration::from_millis(UPSTREAM_TIMEOUT_MS));
-    futures_util::pin_mut!(fetch_future);
-    futures_util::pin_mut!(timeout);
-
-    let mut response = match futures_util::future::select(fetch_future, timeout).await {
-        Either::Left((result, _)) => result.map_err(|_| ERROR_UPSTREAM_UNREACHABLE)?,
-        Either::Right(((), _)) => {
-            controller.abort();
-            return Err(ERROR_UPSTREAM_TIMEOUT);
+    let mut abort = AbortOnDrop(Some(controller));
+    let exchange = std::pin::pin!(async move {
+        let fetch = Fetch::Request(request);
+        let mut response = fetch
+            .send_with_signal(&signal)
+            .await
+            .map_err(|_| ERROR_UPSTREAM_UNREACHABLE)?;
+        if response.status_code() != 200 {
+            return Err(ERROR_UPSTREAM_STATUS);
         }
-    };
 
-    if response.status_code() != 200 {
-        return Err(ERROR_UPSTREAM_STATUS);
-    }
-
-    let cache_control = response.headers().get("cache-control").ok().flatten();
-    let mut stream = response.stream().map_err(|_| ERROR_UPSTREAM_UNREACHABLE)?;
-    let mut body = Vec::new();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|_| ERROR_UPSTREAM_UNREACHABLE)?;
-        if body.len() + chunk.len() > MAX_UPSTREAM_BODY_BYTES {
-            return Err(ERROR_UPSTREAM_TOO_LARGE);
+        let cache_control = response.headers().get("cache-control").ok().flatten();
+        let mut stream = response.stream().map_err(|_| ERROR_UPSTREAM_UNREACHABLE)?;
+        let mut body = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|_| ERROR_UPSTREAM_UNREACHABLE)?;
+            if body.len() + chunk.len() > MAX_UPSTREAM_BODY_BYTES {
+                return Err(ERROR_UPSTREAM_TOO_LARGE);
+            }
+            body.extend_from_slice(&chunk);
         }
-        body.extend_from_slice(&chunk);
+        Ok((body, cache_control))
+    });
+    let deadline = std::pin::pin!(Delay::from(Duration::from_millis(UPSTREAM_TIMEOUT_MS)));
+    match select(exchange, deadline).await {
+        Either::Left((result, _)) => {
+            // The exchange has already ended. Aborting its completed stream
+            // here can re-enter the runtime's stream completion callback.
+            abort.0 = None;
+            result
+        }
+        Either::Right(((), _)) => Err(ERROR_UPSTREAM_TIMEOUT),
     }
-
-    Ok((body, cache_control))
 }
 
 /// Reads at most `max_bytes` of the request body; larger bodies are

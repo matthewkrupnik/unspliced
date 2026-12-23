@@ -464,6 +464,58 @@ struct AVFoundationPlaybackControllerTests {
         }
     }
 
+    @Test("A timeout reported mid-play is retried once, and a second one fails playback")
+    func timeoutReportedMidPlayRetriesOnce() async throws {
+        try await AVFoundationPlaybackTestGate.acquire()
+        defer { AVFoundationPlaybackTestGate.release() }
+        let localURL = try VoiceBoostAudioFixture.writeSine(
+            fileExtension: "m4a", settings: VoiceBoostAudioFixture.aacSettings(), duration: 8
+        )
+        defer { try? FileManager.default.removeItem(at: localURL) }
+        let controller = AVFoundationPlaybackController()
+        defer { controller.unload() }
+        var events: [String] = []
+        controller.setEventLogHandler { events.append($0) }
+        var current = episode(duration: 8)
+        current.audioURL = localURL
+        try controller.load(current, startPosition: 2)
+        controller.play()
+        _ = try await waitForPlaybackState(in: controller) { $0 == .playing }
+        let failedItem = try #require(controller.currentItemForTesting)
+        // Only the notification carries the error; the item itself is healthy.
+        #expect(failedItem.error == nil)
+        let timeout = NSError(domain: NSURLErrorDomain, code: NSURLErrorTimedOut)
+
+        NotificationCenter.default.post(
+            name: AVPlayerItem.failedToPlayToEndTimeNotification,
+            object: failedItem,
+            userInfo: [AVPlayerItemFailedToPlayToEndTimeErrorKey: timeout]
+        )
+
+        try await waitUntil {
+            if case .failed = controller.state { return true }
+            return controller.currentItemForTesting !== failedItem && controller.state == .playing
+        }
+        #expect(controller.state == .playing)
+        #expect(controller.position >= 2)
+        #expect(events.contains { $0.contains("automatic transient playback retry attempt=1") })
+        #expect(events.contains { $0.contains("transient failure error=") && $0.contains("\(NSURLErrorTimedOut)") })
+
+        let retriedItem = try #require(controller.currentItemForTesting)
+        NotificationCenter.default.post(
+            name: AVPlayerItem.failedToPlayToEndTimeNotification,
+            object: retriedItem,
+            userInfo: [AVPlayerItemFailedToPlayToEndTimeErrorKey: timeout]
+        )
+
+        let state = try await waitForTerminalPlaybackState(in: controller)
+        guard case .failed = state else {
+            Issue.record("Expected failed playback state, got \(state).")
+            return
+        }
+        #expect(controller.currentItemForTesting === retriedItem)
+    }
+
     @Test("A repeated media services reset failure before the new item is ready fails playback")
     func repeatedMediaServicesResetItemFailureFails() async throws {
         let controller = AVFoundationPlaybackController()

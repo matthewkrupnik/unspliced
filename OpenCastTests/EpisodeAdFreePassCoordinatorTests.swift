@@ -1177,6 +1177,131 @@ struct EpisodeAdFreePassCoordinatorTests {
         #expect(analysisEnvironment.resolvedRunIDs.count == 2)
     }
 
+    @Test("A queued episode waits for another episode's analysis started outside the queue, then runs its own")
+    func waitsForAnotherEpisodesAnalysis() async throws {
+        let analysisEnvironment = ScriptedAdAnalysisRunEnvironment()
+        let gate = AsyncTestGate()
+        analysisEnvironment.gate = gate
+        let fixture = try await makeFixture(
+            downloader: ImmediateEpisodeAudioDownloader(contents: Data("downloaded audio".utf8)),
+            analysisEnvironment: analysisEnvironment
+        )
+        let other = makeEpisode(episodeID: "ad-free-outside-run")
+        let episode = makeEpisode(episodeID: "ad-free-waits")
+        try startAnalysisOutsideQueue(for: other, fixture: fixture)
+        #expect(await waitUntil { analysisEnvironment.sends.count == 1 })
+
+        fixture.enqueue(episode)
+
+        #expect(await waitUntil {
+            fixture.coordinator.currentStage == .analyzing(steps: nil) || !fixture.coordinator.drainOutcomes.isEmpty
+        })
+        // Time for a pass that does not wait to fail.
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(fixture.coordinator.drainOutcomes.isEmpty)
+        #expect(fixture.coordinator.queueStatus(for: episode.episodeID) == .running)
+        #expect(fixture.presentation(for: episode) == .analyzing)
+        #expect(fixture.adAnalyses.isRunning(for: other.episodeID))
+        #expect(analysisEnvironment.sends.count == 1)
+
+        await gate.release()
+
+        #expect(await fixture.waitForDrain())
+        #expect(fixture.coordinator.drainOutcomes.map(\.kind) == [.completed(zoneCount: 1)])
+        #expect(fixture.adAnalyses.record(for: other.episodeID)?.state == .completed)
+        #expect(fixture.adAnalyses.record(for: episode.episodeID)?.state == .completed)
+        #expect(analysisEnvironment.resolvedRunIDs.count == 2)
+    }
+
+    @Test(
+        "Stopping an item that waits for another episode's analysis ends the wait and leaves that run alone",
+        arguments: AnalysisWaitStop.allCases
+    )
+    func stoppingAWaitLeavesTheOtherRun(stop: AnalysisWaitStop) async throws {
+        let analysisEnvironment = ScriptedAdAnalysisRunEnvironment()
+        let gate = AsyncTestGate()
+        analysisEnvironment.gate = gate
+        let fixture = try await makeFixture(
+            downloader: ImmediateEpisodeAudioDownloader(contents: Data("downloaded audio".utf8)),
+            analysisEnvironment: analysisEnvironment
+        )
+        let other = makeEpisode(episodeID: "ad-free-outside-run-\(stop)")
+        let episode = makeEpisode(episodeID: "ad-free-stopped-wait-\(stop)")
+        try startAnalysisOutsideQueue(for: other, fixture: fixture)
+        #expect(await waitUntil { analysisEnvironment.sends.count == 1 })
+        fixture.enqueue(episode)
+        #expect(await waitUntil {
+            fixture.coordinator.currentStage == .analyzing(steps: nil) || !fixture.coordinator.drainOutcomes.isEmpty
+        })
+
+        switch stop {
+        case .listenerCancel:
+            fixture.coordinator.cancelActivePass()
+        case .podcastRemoval:
+            fixture.coordinator.removeItems(
+                forPodcastID: episode.podcastID,
+                episodeIDs: [episode.episodeID],
+                modelContext: fixture.context
+            )
+        case .expiration:
+            fixture.coordinator.cancellationSource.cancel(reason: .sessionExpiration)
+        }
+
+        #expect(await waitUntil { fixture.coordinator.activeEpisodeID == nil })
+        #expect(fixture.coordinator.drainOutcomes.isEmpty)
+        #expect(fixture.adAnalyses.isRunning(for: other.episodeID))
+        let persistedIDs = try fixture.context.fetch(FetchDescriptor<AdFreePassQueueItemRecord>()).map(\.episodeID)
+        if stop == .expiration {
+            #expect(fixture.coordinator.isQueuePausedForEnvironmentalInterrupt)
+            #expect(fixture.coordinator.queueItems.map(\.episodeID) == [episode.episodeID])
+            #expect(persistedIDs == [episode.episodeID])
+        } else {
+            #expect(fixture.coordinator.queueState == .idle)
+            #expect(fixture.coordinator.queueItems.isEmpty)
+            #expect(persistedIDs.isEmpty)
+        }
+
+        await gate.release()
+        #expect(await waitUntil { fixture.adAnalyses.record(for: other.episodeID)?.state == .completed })
+        #expect(await waitUntil { !fixture.adAnalyses.hasActiveJob })
+        #expect(fixture.adAnalyses.record(for: episode.episodeID) == nil)
+
+        if stop == .expiration {
+            fixture.coordinator.resumeQueueForEnvironmentalAutoResume()
+            #expect(await fixture.waitForDrain())
+            #expect(fixture.coordinator.drainOutcomes.map(\.kind) == [.completed(zoneCount: 1)])
+        }
+    }
+
+    @Test("A queued episode joins its own analysis when the listener already started it")
+    func joinsItsOwnAnalysisStartedOutsideTheQueue() async throws {
+        let analysisEnvironment = ScriptedAdAnalysisRunEnvironment()
+        let gate = AsyncTestGate()
+        analysisEnvironment.gate = gate
+        let fixture = try await makeFixture(
+            downloader: ImmediateEpisodeAudioDownloader(contents: Data("downloaded audio".utf8)),
+            analysisEnvironment: analysisEnvironment
+        )
+        let episode = makeEpisode(episodeID: "ad-free-joins-run")
+        let path = try seedAttachedTranscript(for: episode, contents: Data("downloaded audio".utf8), fixture: fixture)
+        await fixture.loadStores()
+        fixture.adAnalyses.startAnalysis(
+            transcript: try fixture.transcriptFileStore.read(relativePath: path),
+            modelContext: fixture.context
+        )
+        #expect(await waitUntil { analysisEnvironment.sends.count == 1 })
+
+        fixture.enqueue(episode)
+        #expect(await waitUntil {
+            if case .analyzing = fixture.coordinator.currentStage { true } else { false }
+        })
+        await gate.release()
+
+        #expect(await fixture.waitForDrain())
+        #expect(fixture.coordinator.drainOutcomes.map(\.kind) == [.completed(zoneCount: 1)])
+        #expect(analysisEnvironment.resolvedRunIDs.count == 1)
+    }
+
     @Test("A card expiry stops the device run and keeps it resumable")
     func expiryStopsDeviceRunResumably() async throws {
         let analysisEnvironment = ScriptedAdAnalysisRunEnvironment()
@@ -2200,6 +2325,15 @@ struct EpisodeAdFreePassCoordinatorTests {
         }
     }
 
+    /// The listener's own analysis of an episode the queue does not hold.
+    private func startAnalysisOutsideQueue(for episode: EpisodeListItemSnapshot, fixture: QueueFixture) throws {
+        let path = try insertCompletedTranscript(for: episode, sourceSHA256: "outside", byteCount: 7, fixture: fixture)
+        fixture.adAnalyses.startAnalysis(
+            transcript: try fixture.transcriptFileStore.read(relativePath: path),
+            modelContext: fixture.context
+        )
+    }
+
     /// A hashed download of `contents` and a completed transcript of those
     /// bytes, made by the installed model; returns the transcript's path.
     private func seedAttachedTranscript(
@@ -3116,6 +3250,13 @@ enum HeldTranscription: CaseIterable, Sendable {
     case fresh
     case replacement
     case beforeRecord
+}
+
+/// What ends a pass's wait for an analysis started outside the queue.
+enum AnalysisWaitStop: CaseIterable, Sendable {
+    case listenerCancel
+    case podcastRemoval
+    case expiration
 }
 
 enum TestQueueOrigin: CaseIterable, Sendable {

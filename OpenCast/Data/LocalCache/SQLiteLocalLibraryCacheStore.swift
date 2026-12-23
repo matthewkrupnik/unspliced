@@ -23,6 +23,7 @@ actor SQLiteLocalLibraryCacheStore: LocalLibraryCacheStore {
     private var episodeSearchIndexState = EpisodeSearchIndexState.unknown
     private var hasValidatedEpisodeSearchIndex = false
     private var episodeSearchIndexRebuildHandler: (@MainActor @Sendable () -> Void)?
+    private var episodeSearchIndexReadyHandler: (@MainActor @Sendable () -> Void)?
 
     private enum EpisodeSearchIndexState {
         case unknown
@@ -371,6 +372,7 @@ actor SQLiteLocalLibraryCacheStore: LocalLibraryCacheStore {
         if episodeSearchIndexState == .ready,
            try SQLiteEpisodeSearchIndex.isConsistent(in: db) {
             hasValidatedEpisodeSearchIndex = true
+            notifyEpisodeSearchIndexReady()
             return
         }
 
@@ -429,7 +431,23 @@ actor SQLiteLocalLibraryCacheStore: LocalLibraryCacheStore {
         episodeSearchIndexRebuildHandler = handler
     }
 
+    func setEpisodeSearchIndexReadyHandler(
+        _ handler: (@MainActor @Sendable () -> Void)?
+    ) {
+        episodeSearchIndexReadyHandler = handler
+    }
+
+    private func notifyEpisodeSearchIndexReady() {
+        guard let handler = episodeSearchIndexReadyHandler else {
+            return
+        }
+        Task {
+            await handler()
+        }
+    }
+
     private func notifyEpisodeSearchIndexRebuilt() {
+        notifyEpisodeSearchIndexReady()
         guard let handler = episodeSearchIndexRebuildHandler else {
             return
         }

@@ -167,7 +167,11 @@ final class FeedWriteCoordinator {
         }
 
         let matches = await EpisodeIdentityReconciler.matchesConcurrently(departed: departed, successors: successors)
-        try Task.checkCancellation()
+        // A routine refresh has cached the successors by now, and the next one would take them for
+        // established, so stopping here would leave the pairs duplicated for good.
+        if includesEstablishedSuccessors {
+            try Task.checkCancellation()
+        }
         guard !matches.isEmpty else {
             return 0
         }

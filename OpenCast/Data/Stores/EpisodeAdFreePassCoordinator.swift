@@ -296,6 +296,10 @@ final class EpisodeAdFreePassCoordinator {
         if adAnalyses.isRunning(for: episodeID) {
             return .analyzing
         }
+        // The pass waits for another episode's run, so this one's record says nothing yet.
+        if activeEpisodeID == episodeID, adAnalyses.hasActiveJob, case .analyzing = currentStage {
+            return .analyzing
+        }
 
         guard let analysisRecord = adAnalyses.record(for: episodeID) else {
             if let lastFailure = failureMessage(for: episodeID) {
@@ -1766,6 +1770,13 @@ final class EpisodeAdFreePassCoordinator {
                 adAnalyses: adAnalyses,
                 recorded: adAnalyses.lastErrorMessage(for: episodeID)
             )
+        }
+
+        // The store runs one analysis at a time and one started outside the queue holds it. The
+        // caller waits for its end, then comes back here.
+        guard !adAnalyses.hasActiveJob else {
+            publishAnalyzing(steps: nil)
+            return
         }
 
         adAnalyses.startAnalysis(

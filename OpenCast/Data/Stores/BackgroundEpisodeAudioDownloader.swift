@@ -31,7 +31,11 @@ nonisolated final class BackgroundEpisodeAudioDownloader: NSObject, EpisodeAudio
     private let foreground: URLSessionEpisodeAudioDownloader
     private let lock = NSLock()
     private var waiters: [Int: Waiter] = [:]
-    private var eventsCompletionHandler: (@MainActor @Sendable () -> Void)?
+    // Results of owned tasks that completed before `download` stored its waiter.
+    private var unclaimedResults: [Int: Result<EpisodeDownloadResponseMetadata, any Error>] = [:]
+    // Temporary files of owned tasks whose result was handed to its caller, saved by now or not.
+    private var deliveredTemporaryPaths: Set<String> = []
+    private var pendingEvents: [BackgroundSessionEvents] = []
     private var orphanFinishedHandler: (@MainActor @Sendable () -> Void)?
     // Tasks this process started. The session's others are an earlier process's: detached.
     private var ownedTaskIDs: Set<Int> = []
@@ -39,6 +43,7 @@ nonisolated final class BackgroundEpisodeAudioDownloader: NSObject, EpisodeAudio
     private var cancelledDetachedPrefixes: Set<String> = []
     private var detachedFailuresByFileName: [String: any Error] = [:]
     private(set) var session: URLSession!
+    var beforeWaiterStoredForTesting: (@Sendable (URLSessionTask) -> Void)?
 
     init(
         foreground: URLSessionEpisodeAudioDownloader,
@@ -144,9 +149,23 @@ nonisolated final class BackgroundEpisodeAudioDownloader: NSObject, EpisodeAudio
     }
 
     /// The app delegate hands over the system's completion handler when iOS
-    /// launches or wakes the app for this session's events.
-    func handleEvents(completionHandler: @escaping @MainActor @Sendable () -> Void) {
-        lock.withLock { eventsCompletionHandler = completionHandler }
+    /// launches or wakes the app for this session's events. It is called
+    /// once: when `settle`, given the temporary files of the downloads
+    /// delivered so far, has saved them, or at `timeLimit`. iOS allows about
+    /// 30 seconds.
+    @MainActor
+    func handleEvents(
+        timeLimit: Duration = .seconds(20),
+        settle: @escaping @MainActor @Sendable (_ temporaryPaths: Set<String>) async -> Void,
+        completionHandler: @escaping @MainActor @Sendable () -> Void
+    ) {
+        let events = BackgroundSessionEvents(settle: settle, completionHandler: completionHandler)
+        lock.withLock { pendingEvents.append(events) }
+        // From here, not from the session's last event: that one can come before this call.
+        Task {
+            try? await Task.sleep(for: timeLimit)
+            events.finish()
+        }
     }
 
     func download(
@@ -205,21 +224,26 @@ nonisolated final class BackgroundEpisodeAudioDownloader: NSObject, EpisodeAudio
 
         let metadata = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                lock.withLock {
+                beforeWaiterStoredForTesting?(task)
+                // A cancel that came first can have completed the task already.
+                let result = lock.withLock { () -> Result<EpisodeDownloadResponseMetadata, any Error>? in
+                    if let result = unclaimedResults.removeValue(forKey: taskID) {
+                        return result
+                    }
                     waiters[taskID] = Waiter(continuation: continuation, progress: progress)
+                    return nil
                 }
-                task.resume()
+                if let result {
+                    continuation.resume(with: result)
+                } else {
+                    task.resume()
+                }
             }
         } onCancel: {
             task.cancel()
         }
         try Task.checkCancellation()
         await onResponseMetadata(metadata)
-    }
-
-    private func resolve(taskID: Int, _ result: Result<EpisodeDownloadResponseMetadata, any Error>) {
-        let waiter = lock.withLock { waiters.removeValue(forKey: taskID) }
-        waiter?.continuation.resume(with: result)
     }
 }
 
@@ -281,35 +305,56 @@ extension BackgroundEpisodeAudioDownloader: URLSessionDownloadDelegate {
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
         let taskID = task.taskIdentifier
-        let (waiter, isOwned) = lock.withLock { (waiters[taskID], ownedTaskIDs.contains(taskID)) }
-        guard let waiter else {
-            if let error, !isOwned {
+        guard lock.withLock({ ownedTaskIDs.contains(taskID) }) else {
+            if let error {
                 recordDetachedFailure(error, of: task)
             }
             return
         }
+        // One step, so `download` finds either its waiter resumed or the result.
+        let (waiter, result) = lock.withLock {
+            let waiter = waiters.removeValue(forKey: taskID)
+            let result = Self.result(of: waiter, error: error)
+            if waiter == nil {
+                unclaimedResults[taskID] = result
+            }
+            if let temporaryPath = task.taskDescription {
+                deliveredTemporaryPaths.insert(temporaryPath)
+            }
+            return (waiter, result)
+        }
+        waiter?.continuation.resume(with: result)
+    }
+
+    private static func result(
+        of waiter: Waiter?,
+        error: (any Error)?
+    ) -> Result<EpisodeDownloadResponseMetadata, any Error> {
         if let error {
             let isCancelled = (error as? URLError)?.code == .cancelled
-            resolve(taskID: taskID, .failure(isCancelled ? CancellationError() : error))
-        } else if let failure = waiter.error {
-            resolve(taskID: taskID, .failure(failure))
-        } else if let metadata = waiter.metadata {
-            resolve(taskID: taskID, .success(metadata))
+            return .failure(isCancelled ? CancellationError() : error)
+        } else if let failure = waiter?.error {
+            return .failure(failure)
+        } else if let metadata = waiter?.metadata {
+            return .success(metadata)
         } else {
-            resolve(taskID: taskID, .failure(EpisodeDownloadError.interrupted))
+            return .failure(EpisodeDownloadError.interrupted)
         }
     }
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
-        let handler = lock.withLock {
-            defer { eventsCompletionHandler = nil }
-            return eventsCompletionHandler
+        let (events, temporaryPaths) = lock.withLock {
+            defer { pendingEvents.removeAll() }
+            return (pendingEvents, deliveredTemporaryPaths)
         }
-        guard let handler else {
+        guard !events.isEmpty else {
             return
         }
         Task { @MainActor in
-            handler()
+            for event in events {
+                await event.settle(temporaryPaths)
+                event.finish()
+            }
         }
     }
 
@@ -375,5 +420,26 @@ extension BackgroundEpisodeAudioDownloader: URLSessionDownloadDelegate {
                 : response.suggestedFilename,
             mimeType: declaredMIMEType
         )
+    }
+}
+
+/// One system wake for the session's events; its completion handler runs at the first `finish`.
+@MainActor
+private final class BackgroundSessionEvents {
+    let settle: @MainActor @Sendable (_ temporaryPaths: Set<String>) async -> Void
+    private var completionHandler: (@MainActor @Sendable () -> Void)?
+
+    init(
+        settle: @escaping @MainActor @Sendable (_ temporaryPaths: Set<String>) async -> Void,
+        completionHandler: @escaping @MainActor @Sendable () -> Void
+    ) {
+        self.settle = settle
+        self.completionHandler = completionHandler
+    }
+
+    func finish() {
+        let handler = completionHandler
+        completionHandler = nil
+        handler?()
     }
 }

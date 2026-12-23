@@ -15,6 +15,10 @@ final class FakeAppleSpeechAssetProvider: AppleSpeechAssetProviding, @unchecked 
     /// observe the mid-install state.
     var installGate: AsyncStream<Void>.Continuation?
     private var installGateStream: AsyncStream<Void>?
+    /// While set, `installedLocaleIdentifiers` reads its result, then waits for
+    /// `releaseInstalledLocales(at:)` before returning it.
+    var holdsInstalledLocales = false
+    private(set) var heldInstalledLocales: [CheckedContinuation<Void, Never>] = []
 
     private(set) var installRequests: [String] = []
     private(set) var reserveRequests: [String] = []
@@ -48,10 +52,18 @@ final class FakeAppleSpeechAssetProvider: AppleSpeechAssetProviding, @unchecked 
     }
 
     func installedLocaleIdentifiers() async -> [String] {
-        statusesByLocaleIdentifier
+        let installed = statusesByLocaleIdentifier
             .filter { $0.value == .installed }
             .keys
             .sorted()
+        if holdsInstalledLocales {
+            await withCheckedContinuation { heldInstalledLocales.append($0) }
+        }
+        return installed
+    }
+
+    func releaseInstalledLocales(at index: Int) {
+        heldInstalledLocales.remove(at: index).resume()
     }
 
     func status(forLocaleIdentifier localeIdentifier: String) async -> AppleSpeechAssetLocaleStatus {

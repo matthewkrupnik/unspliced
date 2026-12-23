@@ -61,9 +61,21 @@ final class OpenCastAppDelegate: NSObject, UIApplicationDelegate, UNUserNotifica
         }
         // UIKit's handler; it is called back on the main actor.
         nonisolated(unsafe) let systemCompletionHandler = completionHandler
-        BackgroundEpisodeAudioDownloader.shared.handleEvents {
-            systemCompletionHandler()
-        }
+        let runtime = OpenCastAppRuntime.shared
+        BackgroundEpisodeAudioDownloader.shared.handleEvents(
+            settle: { temporaryPaths in
+                let modelContext = runtime.modelContainer.mainContext
+                // A background launch may load nothing else, and adoption works on loaded records.
+                await runtime.appModel.ensureCoreStoresLoaded(modelContext: modelContext)
+                await runtime.appModel.downloads.settleFinishedDownloads(
+                    temporaryPaths: temporaryPaths,
+                    modelContext: modelContext
+                )
+            },
+            completionHandler: {
+                systemCompletionHandler()
+            }
+        )
     }
 
     /// A new-episode push (`content-available`) wakes the app: it refreshes

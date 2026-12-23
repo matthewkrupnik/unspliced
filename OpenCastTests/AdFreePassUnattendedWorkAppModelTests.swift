@@ -223,6 +223,50 @@ struct AdFreePassUnattendedWorkAppModelTests {
         #expect(fixture.notificationCenter.addedRequests.first?.content.title == "Ad detection paused")
     }
 
+    @Test(
+        "A finished queue notifies when no scene is active, including a background launch that never has one",
+        arguments: NotificationScenes.allCases
+    )
+    func finishedQueueNotifiesUnlessASceneIsActive(scenes: NotificationScenes) async throws {
+        let fixture = try await makeFixture(episodeID: "finished-\(scenes)")
+        scenes.report(to: fixture.appModel)
+        fixture.enqueue(origin: .manual)
+        #expect(await waitUntil { fixture.transcriber.requestCount == 1 })
+
+        fixture.transcriber.finishHeldRun()
+        #expect(await fixture.waitForDrain())
+        #expect(fixture.appModel.adFreePass.drainOutcomes.map(\.kind) == [.completed(zoneCount: 0)])
+
+        try await expectNotification(
+            scenes.expectsNotification ? "No ad breaks found in \(fixture.episode.title)" : nil,
+            in: fixture
+        )
+    }
+
+    @Test(
+        "An interrupted transcription notifies when no scene is active, including a background launch that never has one",
+        arguments: NotificationScenes.allCases
+    )
+    func interruptedTranscriptionNotifiesUnlessASceneIsActive(scenes: NotificationScenes) async throws {
+        let fixture = try await makeFixture(episodeID: "interrupted-\(scenes)")
+        scenes.report(to: fixture.appModel)
+
+        fixture.appModel.transcriptions.onAppleSpeechRunInterrupted?(fixture.episode.episodeID, false)
+
+        let content = TranscriptionInterruptedNotificationContent(episodeTitle: nil, restoredPriorTranscript: false)
+        try await expectNotification(scenes.expectsNotification ? content.title : nil, in: fixture)
+    }
+
+    private func expectNotification(_ title: String?, in fixture: Fixture) async throws {
+        if let title {
+            #expect(await waitUntil(timeout: .seconds(10)) { !fixture.notificationCenter.addedRequests.isEmpty })
+            #expect(fixture.notificationCenter.addedRequests.map(\.content.title) == [title])
+        } else {
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(fixture.notificationCenter.addedRequests.isEmpty)
+        }
+    }
+
     @Test("Playback that plays on in Low Power Mode with no scene active holds after the grace")
     func playbackInLowPowerModeHoldsAfterTheGrace() async throws {
         let fixture = try await makeFixture(episodeID: "playback-low-power")
@@ -380,6 +424,39 @@ struct AdFreePassUnattendedWorkAppModelTests {
             scheduler: scheduler,
             notificationCenter: notificationCenter
         )
+    }
+}
+
+/// The scenes that have reported when a notification is decided.
+enum NotificationScenes: CaseIterable, Sendable {
+    case neverConnected
+    case inBackground
+    case active
+    /// A second window left last, so `isSceneActive` is false.
+    case otherWindowActive
+
+    var expectsNotification: Bool {
+        switch self {
+        case .neverConnected, .inBackground: true
+        case .active, .otherWindowActive: false
+        }
+    }
+
+    @MainActor
+    func report(to appModel: OpenCastAppModel) {
+        switch self {
+        case .neverConnected:
+            break
+        case .inBackground:
+            appModel.setAutoDownloadsScene(UUID(), isActive: false)
+            appModel.isSceneActive = false
+        case .active:
+            appModel.setAutoDownloadsScene(UUID(), isActive: true)
+        case .otherWindowActive:
+            appModel.setAutoDownloadsScene(UUID(), isActive: true)
+            appModel.setAutoDownloadsScene(UUID(), isActive: false)
+            appModel.isSceneActive = false
+        }
     }
 }
 

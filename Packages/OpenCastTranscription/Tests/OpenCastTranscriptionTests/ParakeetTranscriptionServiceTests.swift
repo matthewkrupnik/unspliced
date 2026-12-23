@@ -69,6 +69,15 @@ struct ParakeetTranscriptionServiceTests {
         #expect(try ParakeetTranscriptionService.sliceEnd(start: 10 * rate, limit: count, reader: reader) == count)
     }
 
+    @Test("A resumed run with only music or silence left finishes; a whole run without speech fails")
+    func emptyResultFailsOnlyWithoutResume() throws {
+        try ParakeetTranscriptionService.validateResult([], resumeStart: 300)
+
+        #expect(throws: OpenCastTranscriptionError.noTranscriptionResult) {
+            try ParakeetTranscriptionService.validateResult([], resumeStart: 0)
+        }
+    }
+
     @Test("Retired large-v3 downloads are deleted and current models kept")
     func retiredModelsAreDeleted() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)

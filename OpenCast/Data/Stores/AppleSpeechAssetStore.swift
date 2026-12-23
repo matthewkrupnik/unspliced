@@ -15,6 +15,8 @@ final class AppleSpeechAssetStore {
     @ObservationIgnored private let userDefaults: UserDefaults
     @ObservationIgnored private let stateChanges = StoreChangeNotifier()
     @ObservationIgnored private var installTask: Task<String, Error>?
+    /// Changes when a refresh or an install starts, so an older refresh cannot publish over either.
+    @ObservationIgnored private var refreshGeneration = 0
 
     init(
         provider: any AppleSpeechAssetProviding = LiveAppleSpeechAssetProvider(),
@@ -53,8 +55,13 @@ final class AppleSpeechAssetStore {
             return
         }
 
+        refreshGeneration += 1
+        let generation = refreshGeneration
         setState(.checking)
         let installed = await provider.installedLocaleIdentifiers()
+        guard generation == refreshGeneration else {
+            return
+        }
         setState(.ready(installedLocaleIdentifiers: installed))
     }
 
@@ -127,6 +134,7 @@ final class AppleSpeechAssetStore {
     }
 
     private func installAssets(forLocaleIdentifier localeIdentifier: String) async throws -> String {
+        refreshGeneration += 1
         setState(.installing(localeIdentifier: localeIdentifier, fractionCompleted: 0))
         AdFreePassBackgroundRunLog.record("apple assets install starting locale=\(localeIdentifier)")
 

@@ -34,6 +34,8 @@ final class DownloadStore {
     @ObservationIgnored private let fileStore: EpisodeDownloadFileStore
     @ObservationIgnored private var downloadTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var downloadTaskTokens: [String: String] = [:]
+    // The latest adoption pass; each waits for the one before it.
+    @ObservationIgnored private var adoptionTask: Task<Void, Never>?
     @ObservationIgnored private var progressCheckpoints: [String: DownloadProgressCheckpoint] = [:]
     @ObservationIgnored private var pauseRequestedEpisodeIDs: Set<String> = []
     // Downloads whose bytes are all in and only await their hash: too late to pause.
@@ -931,8 +933,37 @@ final class DownloadStore {
     /// finished after the process that started it ended, as a finished
     /// download would: hashed, saved, then `onDownloadCompleted`. Fails each
     /// one whose download failed there. Runs after every load, and when the
-    /// session reports such a file or failure while the app runs.
+    /// session reports such a file or failure while the app runs. Returns
+    /// once earlier passes, whose moved files this one can't see, have saved.
     func adoptFinishedBackgroundDownloads(modelContext: ModelContext) async {
+        let previousTask = adoptionTask
+        let task = Task {
+            await previousTask?.value
+            await runAdoptionPass(modelContext: modelContext)
+        }
+        adoptionTask = task
+        await task.value
+    }
+
+    /// Returns once every download the background session has delivered is saved: those in
+    /// `temporaryPaths`, which this process waited for, and those an earlier process started.
+    func settleFinishedDownloads(temporaryPaths: Set<String>, modelContext: ModelContext) async {
+        let finishingTasks = downloadTasks.compactMap { episodeID, task -> Task<Void, Never>? in
+            guard let token = downloadTaskTokens[episodeID],
+                  finishingDownloadTokens.contains(token)
+                    || temporaryPaths.contains(fileStore.temporaryFileURL(episodeID: episodeID, token: token).path)
+            else {
+                return nil
+            }
+            return task
+        }
+        for task in finishingTasks {
+            await task.value
+        }
+        await adoptFinishedBackgroundDownloads(modelContext: modelContext)
+    }
+
+    private func runAdoptionPass(modelContext: ModelContext) async {
         let candidateIDs = records
             .filter { $0.state != .completed && downloadTasks[$0.episodeID] == nil }
             .map(\.episodeID)
@@ -1006,6 +1037,62 @@ final class DownloadStore {
             } catch {
                 recordFailure(error, episodeID: episodeID)
             }
+        }
+    }
+
+    /// Completes a download whose process ended after moving the file into place and before saving
+    /// it, as `runDownload` would have. The record stays downloading until it is hashed, so a death
+    /// before the save leaves it for the next launch. A task of its own: launch doesn't wait for
+    /// the hash.
+    private func finalizeMovedDownload(
+        episodeID: String,
+        relativePath: String,
+        modelContext: ModelContext
+    ) {
+        let token = UUID().uuidString
+        finishingDownloadTokens.insert(token)
+        downloadTaskTokens[episodeID] = token
+        downloadTasks[episodeID] = Task { [weak self] in
+            await self?.runFinalization(
+                episodeID: episodeID,
+                token: token,
+                relativePath: relativePath,
+                modelContext: modelContext
+            )
+        }
+    }
+
+    private func runFinalization(
+        episodeID: String,
+        token: String,
+        relativePath: String,
+        modelContext: ModelContext
+    ) async {
+        defer {
+            finishingDownloadTokens.remove(token)
+            withCurrentToken(episodeID, token) {
+                downloadTasks[episodeID] = nil
+                downloadTaskTokens[episodeID] = nil
+                stateChanges.notify()
+            }
+        }
+
+        // The bytes are all here: a failed hash completes the download unhashed, and
+        // `TrustedCompletedDownload` hashes it when a pass needs it.
+        let sourceFileSHA256 = try? await OpenCastSHA256.hashFileOffCaller(
+            at: fileStore.fileURL(relativePath: relativePath)
+        )
+        do {
+            try completeDownload(
+                episodeID: episodeID,
+                token: token,
+                relativePath: relativePath,
+                bytesReceived: fileStore.fileSize(relativePath: relativePath),
+                sourceFileSHA256: sourceFileSHA256 ?? "",
+                modelContext: modelContext
+            )
+        } catch {
+            failDownload(episodeID: episodeID, token: token, error: error, modelContext: modelContext)
         }
     }
 
@@ -1618,15 +1705,22 @@ final class DownloadStore {
             let isProbedCompletedRecord = completedSnapshots[ObjectIdentifier(record)]?.matches(record) == true
             switch outcome {
             case .finalizeCompleted(let size):
-                guard record.state == .downloading else { continue }
+                guard record.state == .downloading,
+                      downloadTasks[record.episodeID] == nil,
+                      let relativePath = record.localRelativePath
+                else {
+                    continue
+                }
                 // Completion moves the file before saving `.completed`; recover a death in between.
-                record.state = .completed
                 record.bytesReceived = size
                 record.bytesExpected = size
-                record.errorMessage = nil
-                record.completedAt = .now
                 record.updatedAt = .now
                 changed = true
+                finalizeMovedDownload(
+                    episodeID: record.episodeID,
+                    relativePath: relativePath,
+                    modelContext: modelContext
+                )
             case .pauseWithBytes(let resumableByteCount):
                 guard record.state == .downloading else { continue }
                 record.state = .paused

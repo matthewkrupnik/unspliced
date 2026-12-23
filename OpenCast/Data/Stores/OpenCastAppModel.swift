@@ -2329,7 +2329,7 @@ final class OpenCastAppModel {
     ) {
         let scheduler = AdFreePassCompletionNotificationScheduler(center: adFreePassNotificationCenter)
         let outcomes = adFreePass.drainOutcomes
-        let isSceneActive = isSceneActive
+        let isSceneActive = isAppOnScreen
         // A held item is quiet only when no card ended with it: the system
         // posts its own banner for an ended card, and the pause answers it.
         let isHoldingUnattendedItem = adFreePass.isHoldingUnattendedItem && !wasCardArmed
@@ -2358,7 +2358,7 @@ final class OpenCastAppModel {
         let scheduler = TranscriptionInterruptedNotificationScheduler(
             center: adFreePassNotificationCenter
         )
-        let isSceneActive = isSceneActive
+        let isSceneActive = isAppOnScreen
         Task {
             await scheduler.scheduleIfNeeded(
                 content: content,
@@ -2602,7 +2602,11 @@ final class OpenCastAppModel {
         }
 
         guard let record = restorableEpisode(modelContext: modelContext) else {
-            playbackRestorePreference.clear(modelContext: modelContext)
+            // A library that never loaded can't tell that the episode is gone, so the next
+            // launch tries again. Not `library.state`: a refresh can return that to idle.
+            if library.hasPublishedLibrary {
+                playbackRestorePreference.clear(modelContext: modelContext)
+            }
             currentPlaylistSourceID = nil
             return
         }

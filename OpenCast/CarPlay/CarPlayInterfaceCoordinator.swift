@@ -25,6 +25,7 @@ final class CarPlayInterfaceCoordinator {
     private var observationTask: Task<Void, Never>?
     private var buttonStateTask: Task<Void, Never>?
     private var hydrationTask: Task<Void, Never>?
+    private var pushedListTask: Task<Void, Never>?
     private var isHydrating = true
 
     init(appModel: OpenCastAppModel, modelContext: ModelContext) {
@@ -67,6 +68,8 @@ final class CarPlayInterfaceCoordinator {
         buttonStateTask = nil
         hydrationTask?.cancel()
         hydrationTask = nil
+        pushedListTask?.cancel()
+        pushedListTask = nil
         nowPlayingConfigurator?.tearDown()
         nowPlayingConfigurator = nil
         artworkPatcher.cancelAll()
@@ -304,10 +307,11 @@ final class CarPlayInterfaceCoordinator {
 
     private func update(
         _ template: CPListTemplate,
-        with snapshot: CarPlayBrowseSnapshot
+        with snapshot: CarPlayBrowseSnapshot,
+        returnsToNowPlaying: Bool = false
     ) -> [CarPlayArtworkTarget] {
         renderer.update(template, with: snapshot) { [weak self] row in
-            self?.handleSelection(of: row, in: snapshot, returnsToNowPlaying: false)
+            self?.handleSelection(of: row, in: snapshot, returnsToNowPlaying: returnsToNowPlaying)
         }
     }
 
@@ -364,53 +368,124 @@ final class CarPlayInterfaceCoordinator {
     }
 
     private func pushEpisodes(for row: CarPlayPodcastRow) {
-        push(
-            CarPlayBrowseModelBuilder.episodes(
-                forPodcastID: row.feedURL,
-                title: row.title,
-                library: appModel.library,
-                downloadRecords: appModel.downloads.records,
-                episodeListSettings: appModel.podcastEpisodeListSettings,
-                nowPlaying: Self.nowPlayingState(appModel: appModel),
-                limits: limits
-            )
-        )
+        let appModel = appModel
+        let limits = limits
+        pushLoadingList {
+            Self.showSnapshot(podcastID: row.feedURL, title: row.title, appModel: appModel, limits: limits)
+        }
     }
 
     private func pushPlaylistEpisodes(for row: CarPlayPlaylistRow) {
-        // Nil when the phone deleted the playlist after this list was pushed:
-        // an empty list reads better than an alert about an episode.
-        let episodes = appModel.playlist(row.playlistID).map { appModel.smartPlaylistEvaluation(for: $0).episodes } ?? []
-        push(
-            CarPlayBrowseModelBuilder.playlistEpisodes(
-                playlistID: row.playlistID,
-                title: row.title,
-                episodes: episodes,
-                library: appModel.library,
-                downloadRecords: appModel.downloads.records,
-                nowPlaying: Self.nowPlayingState(appModel: appModel),
-                limits: limits
-            )
-        )
+        let appModel = appModel
+        let limits = limits
+        pushLoadingList {
+            Self.playlistSnapshot(for: row, appModel: appModel, limits: limits)
+        }
     }
 
     private func pushCurrentShow() {
+        let appModel = appModel
+        let limits = limits.withoutContinuation
         guard let episode = appModel.playback.currentEpisode else {
             return
         }
 
-        push(
-            CarPlayBrowseModelBuilder.episodes(
-                forPodcastID: episode.podcastID.rawValue,
+        pushLoadingList(returnsToNowPlaying: true) {
+            Self.showSnapshot(
+                podcastID: episode.podcastID.rawValue,
                 title: episode.podcastTitle,
-                library: appModel.library,
-                downloadRecords: appModel.downloads.records,
-                episodeListSettings: appModel.podcastEpisodeListSettings,
-                nowPlaying: Self.nowPlayingState(appModel: appModel),
-                limits: limits.withoutContinuation
-            ),
-            returnsToNowPlaying: true
+                appModel: appModel,
+                limits: limits
+            )
+        }
+    }
+
+    static func showSnapshot(
+        podcastID: String,
+        title: String,
+        appModel: OpenCastAppModel,
+        limits: CarPlayListLimits
+    ) -> CarPlayBrowseSnapshot {
+        CarPlayBrowseModelBuilder.episodes(
+            forPodcastID: podcastID,
+            title: title,
+            library: appModel.library,
+            downloadRecords: appModel.downloads.records,
+            episodeListSettings: appModel.podcastEpisodeListSettings,
+            nowPlaying: nowPlayingState(appModel: appModel),
+            isLoading: !appModel.coreStoresHydrated,
+            limits: limits
         )
+    }
+
+    static func playlistSnapshot(
+        for row: CarPlayPlaylistRow,
+        appModel: OpenCastAppModel,
+        limits: CarPlayListLimits
+    ) -> CarPlayBrowseSnapshot {
+        // Nil when the phone deleted the playlist after this list was pushed:
+        // an empty list reads better than an alert about an episode.
+        let episodes = appModel.playlist(row.playlistID).map { appModel.smartPlaylistEvaluation(for: $0).episodes } ?? []
+        return CarPlayBrowseModelBuilder.playlistEpisodes(
+            playlistID: row.playlistID,
+            title: row.title,
+            episodes: episodes,
+            library: appModel.library,
+            downloadRecords: appModel.downloads.records,
+            nowPlaying: nowPlayingState(appModel: appModel),
+            isLoading: !appModel.coreStoresHydrated,
+            limits: limits
+        )
+    }
+
+    /// A list tapped before the stores load fills in place once they have. The template is
+    /// held weakly: once the driver leaves the list there is nothing to update.
+    private func pushLoadingList(
+        returnsToNowPlaying: Bool = false,
+        makeSnapshot: @escaping @MainActor () -> CarPlayBrowseSnapshot
+    ) {
+        let appModel = appModel
+        pushedListTask?.cancel()
+        pushedListTask = nil
+        let snapshot = makeSnapshot()
+        guard let template = push(snapshot, returnsToNowPlaying: returnsToNowPlaying),
+              !appModel.coreStoresHydrated
+        else {
+            return
+        }
+
+        pushedListTask = Task { [weak self, weak template] in
+            await Self.refreshUntilLoaded(snapshot, appModel: appModel, makeSnapshot: makeSnapshot) { snapshot in
+                guard let self, let template, self.interfaceController != nil else {
+                    return
+                }
+                self.patch(
+                    self.update(template, with: snapshot, returnsToNowPlaying: returnsToNowPlaying),
+                    scope: .pushed
+                )
+            }
+        }
+    }
+
+    static func refreshUntilLoaded(
+        _ initial: CarPlayBrowseSnapshot,
+        appModel: OpenCastAppModel,
+        makeSnapshot: @escaping @MainActor () -> CarPlayBrowseSnapshot,
+        apply: (CarPlayBrowseSnapshot) -> Void
+    ) async {
+        var rendered = initial
+        for await (snapshot, isLoaded) in Observations({ (makeSnapshot(), appModel.coreStoresHydrated) }) {
+            guard !Task.isCancelled else {
+                return
+            }
+            if snapshot != rendered {
+                apply(snapshot)
+                rendered = snapshot
+            }
+            if isLoaded {
+                return
+            }
+        }
     }
 
     private func pushContinuation(_ continuation: CarPlayListContinuation?) {
@@ -421,7 +496,8 @@ final class CarPlayInterfaceCoordinator {
         push(continuation.snapshot)
     }
 
-    private func push(_ snapshot: CarPlayBrowseSnapshot, returnsToNowPlaying: Bool = false) {
+    @discardableResult
+    private func push(_ snapshot: CarPlayBrowseSnapshot, returnsToNowPlaying: Bool = false) -> CPListTemplate? {
         push(snapshot, returnsToNowPlaying: returnsToNowPlaying) { [weak self] row in
             self?.handleSelection(
                 of: row,
@@ -435,9 +511,9 @@ final class CarPlayInterfaceCoordinator {
         _ snapshot: CarPlayBrowseSnapshot,
         returnsToNowPlaying: Bool = false,
         onSelect: @escaping (CarPlayListRow) -> Void
-    ) {
+    ) -> CPListTemplate? {
         guard let interfaceController else {
-            return
+            return nil
         }
 
         let rendered = renderer.makeTemplate(for: snapshot, onSelect: onSelect)
@@ -450,6 +526,7 @@ final class CarPlayInterfaceCoordinator {
             interfaceController.pushTemplate(rendered.template, animated: true, completion: completion)
         }
         artworkPatcher.patch(rendered.artworkTargets, sizing: renderer.artworkSizing, scope: .pushed)
+        return rendered.template
     }
 
     /// A list pushed from Now Playing sits right on top of it, so playing a row pops back to it

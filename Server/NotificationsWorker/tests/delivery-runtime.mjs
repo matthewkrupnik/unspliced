@@ -249,6 +249,30 @@ try {
    const renewed=await sql("SELECT * FROM n_interest WHERE install_id='install-015'").first();assert.equal(renewed.enabled,1);assert.equal(renewed.generation,3);assert.equal(renewed.activated_at,T+96);
    assert.equal((await sql("SELECT COUNT(*) AS n FROM n_delivery WHERE install_id='install-015' AND state='pending'").first()).n,0);
  });
+ await check('a feed over the daily limit is rejected before any feed row is written; known and admitted feeds are enrolled',async()=>{
+   const signed=await identity(db,'install-018','EXAMPLETEAM.com.example.opencast',T);
+   const overUrl='https://over-limit.example/feed.xml',subscriptions=[url,overUrl].map(feed_url=>({feed_url,notifications_enabled:true}));
+   await sql(`INSERT INTO feed_admission_attempts(attempt_id,install_id,key_id,host,accepted,created_at) VALUES ${Array.from({length:200},(_,i)=>`('limit-${i}','install-018','key','limit.example',1,${T})`).join(',')}`).run();
+   const sync=async()=>{const r=await signed(worker,'/v1/subscriptions/sync',{subscriptions});assert.equal(r.status,200,await r.clone().text());return r.json();};
+   const count=async(table,column)=>(await sql(`SELECT COUNT(*) AS n FROM ${table} WHERE ${column}=?`,overUrl).first()).n;
+   const limited=await sync();
+   assert.deepEqual([limited.accepted.map(x=>x.feed_url),limited.pending,limited.rejected],[[url],[],[{feed_url:overUrl,error:'new_feed_limit_exceeded'}]]);
+   assert.equal(await count('n_feed','canonical_url'),0,'no feed row for a rejected feed');
+   assert.equal(await count('n_feed_catalog','feed_url'),0);assert.equal(await count('feed_subscriptions','feed_url'),0);
+   assert.equal((await sql("SELECT COUNT(*) AS n FROM feed_admission_attempts WHERE install_id='install-018' AND accepted=0 AND error_code='new_feed_limit_exceeded'").first()).n,1);
+   assert.equal((await sql("SELECT enabled FROM n_interest WHERE install_id='install-018' AND feed_id=?",feed).first()).enabled,1);
+   // Under the limit the same request enrolls it, its interest included.
+   await sql("DELETE FROM feed_admission_attempts WHERE install_id='install-018'").run();
+   const admitted=await sync();
+   assert.deepEqual([admitted.accepted.map(x=>x.feed_url),admitted.pending,admitted.rejected],[[url],[{feed_url:overUrl}],[]]);
+   assert.equal(await count('n_feed','canonical_url'),1);assert.equal(await count('n_feed_catalog','feed_url'),1);
+   assert.equal((await sql("SELECT enabled FROM n_interest WHERE install_id='install-018' AND feed_id=?",H(['feed-v1',overUrl])).first()).enabled,1);
+   // A known feed whose feed row is missing gets it from the sync.
+   await sql("UPDATE feed_subscriptions SET notifications_enabled=0,deleted_at=? WHERE feed_url=?",T,overUrl).run();
+   await sql('DELETE FROM n_interest WHERE feed_id=?',H(['feed-v1',overUrl])).run();await sql('DELETE FROM n_feed WHERE canonical_url=?',overUrl).run();
+   assert.deepEqual((await sync()).accepted.map(x=>x.feed_url).sort(),[url,overUrl].sort());
+   assert.equal(await count('n_feed','canonical_url'),1);
+ });
  await check('signed install deletion erases all owned state with controls off and queue replay cannot resurrect it',async()=>{
    const signed=await identity(db,'install-012','EXAMPLETEAM.com.example.opencast',T);const target=await sql("SELECT * FROM n_delivery WHERE install_id='install-012' LIMIT 1").first();
    await control('episode_send',0);await control('cleanup',0);let r=await signed(worker,'/v1/install/delete',{});assert.equal(r.status,200,await r.text());
@@ -371,6 +395,50 @@ try {
    assert.equal(queued.some(id=>pausedIds.includes(id)),false);
    await sql("DELETE FROM n_delivery WHERE interest_key IN(?,?)",pausedFeed,activeFeed).run();
    await sql("DELETE FROM n_feed WHERE feed_id IN(?,?)",pausedFeed,activeFeed).run();
+ });
+ await check('a backlog of due events is one batch, never spends the deliveries\' budget and leaves out an exhausted burst',async()=>{
+   await clock(T);
+   const backlogUrl='https://backlog.example/feed.xml',backlog=H(['feed-v1',backlogUrl]);
+   await sql("INSERT INTO n_feed(feed_id,canonical_url,epoch,due_at) VALUES(?,?,1,?)",backlog,backlogUrl,T).run();
+   await sql("INSERT INTO n_snapshot(object_key,feed_id,owner_epoch,lease_id,sha256,bytes,state,created_at,gc_after) VALUES('backlog-snapshot',?,1,'backlog-lease','digest',1,'referenced',?,?)",backlog,T,T+86400).run();
+   await sql("INSERT INTO n_observation(observation_id,feed_id,generation,owner_epoch,lease_id,expected_generation,snapshot_key,scan_started_at,completed_at,candidate_count,valid_eof,state,drain_complete) VALUES('backlog-observation',?,1,1,'backlog-lease',0,'backlog-snapshot',?,?,0,1,'published',1)",backlog,T,T).run();
+   const seed=async(name,burst,next)=>{
+     const id=H(['episode-v1','development',backlog,name]);
+     await sql("INSERT INTO n_event(source,event_id,schema_version,kind,payload_digest,occurred_at,eligible_at,expires_at,receipt_id,next_attempt_at,feed_id,owner_epoch) VALUES('feed_polling',?,1,'episode','digest',?,?,?,?,?,?,1)",id,T,T,T+3600,'receipt-'+id,next,backlog).run();
+     await sql("INSERT INTO n_episode_release(feed_id,episode_id,observation_id,generation,owner_epoch,event_id,presentation_key,first_observed_at,eligible_at,expires_at,reason,published_at,metadata_json,state) VALUES(?,?,'backlog-observation',1,1,?,?,?,?,?,'recent',?,'{}','outboxed')",backlog,name,id,burst,T,T,T+3600,T).run();
+     return id;
+   };
+   await sql("INSERT INTO n_burst(presentation_key,feed_id,owner_epoch,failures) VALUES('backlog-exhausted',?,1,10),('backlog-retrying',?,1,9)",backlog,backlog).run();
+   // A whole page of the exhausted burst's events, all due before the others.
+   const exhausted=[],due=[];
+   for(let i=0;i<100;i++)exhausted.push(await seed('exhausted-'+i,'backlog-exhausted',T-100));
+   for(let i=0;i<3;i++)due.push(await seed('due-'+i,'backlog-retrying',T-10));
+   const delivery=H(['backlog-delivery']);
+   await sql("INSERT INTO n_delivery(delivery_id,presentation_id,install_id,install_epoch,interest_key,interest_generation,state,expires_at,next_attempt_at,apns_id,collapse_id,source,event_id,owner_epoch) VALUES(?,'backlog-presentation','install-204',1,?,7,'pending',?,?,'backlog-apns','backlog-collapse','feed_polling','backlog-event',1)",delivery,backlog,T+3600,T).run();
+   const read=async path=>(await worker.fetch('https://fixture.invalid/test/'+path)).json();
+   const pass=async()=>{
+     const queued=(await read('enqueued')).length,calls=(await read('queue-calls')).length;await clock(T);
+     const r=await worker.fetch('https://fixture.invalid/test/reconcile',{method:'POST'});assert.equal(r.status,200,await r.text());
+     return {queued:(await read('enqueued')).slice(queued),calls:(await read('queue-calls')).slice(calls)};
+   };
+   const cost=ms=>worker.fetch('https://fixture.invalid/test/queue-cost',{method:'POST',body:String(ms)});
+   // Each EVENT_QUEUE call takes longer than one whole storage budget.
+   await cost(13_000);
+   const lines=async()=>(await read('maintenance')).length,before=await lines();
+   const slow=await pass();await cost(0);
+   assert.deepEqual((await read('maintenance')).slice(before),[{level:'log',line:'notification_reconciliation'}],'the pass finished');
+   assert.deepEqual(slow.calls,[{binding:'EVENT_QUEUE',count:3},{binding:'EPISODE_DELIVERY_QUEUE',count:1}]);
+   const message=(id,generation)=>({schema_version:1,environment:'development',source:'feed_polling',id,generation});
+   assert.deepEqual(slow.queued.filter(x=>x.binding==='EVENT_QUEUE').map(x=>x.message).sort((a,b)=>a.id<b.id?-1:1),[...due].sort().map(id=>message(id,1)));
+   assert.deepEqual(slow.queued.at(-1),{binding:'EPISODE_DELIVERY_QUEUE',message:message(delivery,7)});
+   // An operator's burst repair makes its events due again.
+   await sql("UPDATE n_burst SET failures=0 WHERE presentation_key='backlog-exhausted'").run();
+   const repaired=await pass();
+   assert.deepEqual(repaired.calls[0],{binding:'EVENT_QUEUE',count:100});
+   assert.deepEqual(repaired.queued.filter(x=>x.binding==='EVENT_QUEUE').map(x=>x.message.id).sort(),[...exhausted].sort());
+   await sql('DELETE FROM n_delivery WHERE interest_key=?',backlog).run();await sql('DELETE FROM n_event WHERE feed_id=?',backlog).run();
+   await sql('DELETE FROM n_episode_release WHERE feed_id=?',backlog).run();await sql('DELETE FROM n_observation WHERE feed_id=?',backlog).run();
+   await sql('DELETE FROM n_snapshot WHERE feed_id=?',backlog).run();await sql('DELETE FROM n_feed WHERE feed_id=?',backlog).run();await clock(T);
  });
  // Event retirement on the cron. A grouped delivery's own (source,event_id) is
  // its anchor event's and it carries member rows of several events, whose

@@ -25,6 +25,7 @@ final class EpisodeSearchSession {
         query: String,
         mode: EpisodeSearchMode,
         corpusRevision: Int? = nil,
+        indexReadyRevision: Int = 0,
         unindexedEpisodes: [EpisodeListItemSnapshot] = [],
         indexedSearchProvider: (() async -> [EpisodeSearchIndexHit]?)? = nil,
         showNotesProvider: (() async -> [String: String]?)? = nil,
@@ -36,7 +37,8 @@ final class EpisodeSearchSession {
             episodes: episodes,
             query: query,
             mode: mode,
-            corpusRevision: corpusRevision
+            corpusRevision: corpusRevision,
+            indexReadyRevision: indexReadyRevision
         )
         let shouldShowLoadingImmediately = shouldShowLoadingImmediately(for: key)
         currentKey = key

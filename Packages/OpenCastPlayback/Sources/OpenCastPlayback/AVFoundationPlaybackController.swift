@@ -1590,10 +1590,11 @@ public final class AVFoundationPlaybackController {
     }
 
     /// A read-only level meter on the Smart Speed item, so the event log
-    /// shows whether the app's own output drops.
+    /// shows whether the app's own output drops. Installed only while playback
+    /// diagnostics are on; a change applies from the next item.
     private func levelMeteredAudioMix(for item: SmartSpeedCompositionBuilder.Result) -> AVMutableAudioMix {
         let parameters = item.makeInputParameters()
-        if let meter = PlaybackLevelMeterTap() {
+        if isPlaybackDiagnosticsEnabled, let meter = PlaybackLevelMeterTap() {
             parameters.audioTapProcessor = meter.audioTapProcessor
             currentLevelMeter = meter
         }
@@ -2074,7 +2075,7 @@ public final class AVFoundationPlaybackController {
 
         currentItemErrorLog = errorLog
         currentItemAccessLog = accessLog
-        if recoverFromFailedCurrentItemIfNeeded(playerItem) {
+        if recoverFromFailedCurrentItemIfNeeded(playerItem, error: error) {
             return
         }
         failPlayback(error: error)
@@ -2094,19 +2095,24 @@ public final class AVFoundationPlaybackController {
         publishPlaybackState()
     }
 
-    private func recoverFromFailedCurrentItemIfNeeded(_ playerItem: AVPlayerItem) -> Bool {
+    /// A failure mid-play leaves `playerItem.error` nil, so the reported error comes first.
+    private func recoverFromFailedCurrentItemIfNeeded(
+        _ playerItem: AVPlayerItem,
+        error reportedError: (any Error)?
+    ) -> Bool {
+        let error = reportedError ?? playerItem.error
         guard player.currentItem === playerItem,
               snapshot.currentEpisode != nil,
               isPlaybackRequested,
               playbackFailureRecoveryPolicy.shouldAttemptAutomaticRetry(
-                error: playerItem.error,
+                error: error,
                 errorLog: currentItemErrorLog
               )
         else {
             return false
         }
 
-        recordFailedItemDiagnostics(error: playerItem.error, prefix: "transient failure")
+        recordFailedItemDiagnostics(error: error, prefix: "transient failure")
         recordDiagnosticsEvent(
             "automatic transient playback retry attempt=\(playbackFailureRecoveryPolicy.automaticTransientFailureRetryCount) at \(diagnosticsTime(snapshot.position))"
         )

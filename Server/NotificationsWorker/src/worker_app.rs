@@ -295,9 +295,10 @@ pub async fn handle_scheduled(env: Env, scheduled_at: i64) -> Result<()> {
     maintenance
 }
 
-/// Two sequential storage budgets of HANDLER_MS each: reconciliation's, then
-/// the control read's and the prunes', so a reconciliation that spends its
-/// budget no longer defers retention. Queue sends sit outside any Authority;
+/// Three sequential storage budgets of HANDLER_MS each: reconciliation's two
+/// (events, then deliveries and the rest), then the control read's and the
+/// prunes', so a reconciliation that spends its budgets no longer defers
+/// retention. Queue sends sit outside any Authority;
 /// no invocation wall bound is claimed. Reconciliation alone is witnessed:
 /// its `storage_phases` line (handler `maintenance`) is written when it
 /// returns; retention has its own `scheduled retention:` line.
@@ -310,7 +311,8 @@ async fn scheduled_maintenance(
     let reconcile = crate::database::Authority::new(
         env,
         None,
-        crate::database::Authority::default_deadline(crate::polling::timing::now_ms()),
+        crate::database::Authority::default_deadline(crate::polling::timing::now_ms())
+            .saturating_add(opencast_worker_database_core::lifecycle::HANDLER_MS),
     )?
     .witnessed(arrived, perf_arrived);
     reconcile.note(|witness, _| {
@@ -876,12 +878,12 @@ async fn handle_sync_subscriptions(
         storage::accepted_admission_counts_for_hosts_since(db, &unknown_hosts, day_start).await?;
 
     for admitted in admitted_by_url.into_values() {
-        writes.push(crate::delivery::db::ensure_feed(
-            db,
-            &admitted.canonical_url,
-            now,
-        )?);
         if let Some(feed) = known_feeds.remove(&admitted.canonical_url) {
+            writes.push(crate::delivery::db::ensure_feed(
+                db,
+                &admitted.canonical_url,
+                now,
+            )?);
             writes.push(storage::upsert_feed_subscription_statement(
                 db,
                 &authenticated.install_id,
@@ -919,6 +921,11 @@ async fn handle_sync_subscriptions(
             &mut accepted_new_feeds_globally,
         ) {
             Ok(()) => {
+                writes.push(crate::delivery::db::ensure_feed(
+                    db,
+                    &admitted.canonical_url,
+                    now,
+                )?);
                 writes.push(storage::insert_pending_feed_statement(
                     db,
                     &admitted.canonical_url,

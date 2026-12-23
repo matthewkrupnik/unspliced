@@ -368,7 +368,80 @@ struct EpisodeSearchIndexUpgradeRegressionTests {
         #expect(!SQLiteEpisodeSearchIndex.isRejectedMatchExpression(corruption))
     }
 
+    /// Transcript reconciliation can start the rebuild first; the library's own preparation then
+    /// returns at once, long before the index is ready.
+    @Test("The library announces a ready index whoever rebuilt it", arguments: [true, false])
+    func readyIndexAdvancesLibraryRevision(libraryStartsRebuild: Bool) async throws {
+        let checkpoint = EpisodeSearchRebuildCheckpoint()
+        let store = SQLiteLocalLibraryCacheStore(
+            databaseURL: nil,
+            episodeSearchRebuildCheckpoint: { await checkpoint.reach() }
+        )
+        try await seedCorpus(in: store)
+        let (library, context) = try makeSubscribedLibrary(localCache: store)
+        let otherRebuild: Task<Void, any Error>? = libraryStartsRebuild
+            ? nil
+            : Task { try await store.prepareEpisodeSearchIndex() }
+        if otherRebuild != nil {
+            await checkpoint.waitUntilReached()
+        }
+        #expect(await library.load(modelContext: context))
+        await checkpoint.waitUntilReached()
+
+        let turnedAway = await library.searchEpisodes(query: "orchard midnight", mode: .fullText)?.map(\.episodeID)
+        #expect(turnedAway == nil)
+        #expect(library.episodeSearchIndexReadyRevision == 0)
+
+        await checkpoint.release()
+        _ = try await otherRebuild?.value
+
+        #expect(await waitUntil { library.episodeSearchIndexReadyRevision == 1 })
+        let answered = await library.searchEpisodes(query: "orchard midnight", mode: .fullText)?.map(\.episodeID)
+        #expect(answered?.contains("upgrade-3") == true)
+    }
+
+    @Test("A search that broke the index is not asked to run again on the rebuilt one")
+    func brokenSearchIsNotRerunAfterRebuild() async throws {
+        let store = SQLiteLocalLibraryCacheStore(databaseURL: nil)
+        try await seedCorpus(in: store)
+        let (library, context) = try makeSubscribedLibrary(localCache: store)
+        #expect(await library.load(modelContext: context))
+        #expect(await waitUntil { library.episodeSearchIndexReadyRevision == 1 })
+
+        try await store.inspectConnectionForTesting { db in
+            try LocalCacheSQLite.execute(
+                "ALTER TABLE episode_search_evidence RENAME TO hidden_evidence",
+                operation: "test exec",
+                db: db
+            )
+        }
+        let broken = await library.searchEpisodes(query: "orchard midnight", mode: .fullText)?.map(\.episodeID)
+        #expect(broken == nil)
+        #expect(try await store.episodeSearchIndexStateDescription() == "needsRebuild")
+        try await store.inspectConnectionForTesting { db in
+            try LocalCacheSQLite.execute(
+                "ALTER TABLE hidden_evidence RENAME TO episode_search_evidence",
+                operation: "test exec",
+                db: db
+            )
+        }
+        try await store.prepareEpisodeSearchIndex()
+        #expect(try await store.episodeSearchIndexStateDescription() == "ready")
+
+        // Short on purpose: the announcement is one task hop away, and none may come.
+        #expect(await !waitUntil(timeout: .milliseconds(300)) { library.episodeSearchIndexReadyRevision != 1 })
+    }
+
     // MARK: - Fixtures
+
+    private func makeSubscribedLibrary(
+        localCache: SQLiteLocalLibraryCacheStore
+    ) throws -> (LibraryStore, ModelContext) {
+        let context = ModelContext(try OpenCastModelContainerFactory.make(inMemory: true))
+        context.insert(SubscriptionRecord(feedURL: Self.feedURL, title: "Upgrade Show"))
+        try context.save()
+        return (LibraryStore(localCache: localCache), context)
+    }
 
     private static let recreateSchema6FTSTableSQL = """
     DROP TABLE episode_search_fts;

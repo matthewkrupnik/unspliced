@@ -137,7 +137,8 @@ struct PodcastDetailView: View {
             episodes: allEpisodes,
             query: searchQuery,
             mode: searchMode,
-            corpusRevision: appModel.library.episodeSearchCorpusRevision
+            corpusRevision: appModel.library.episodeSearchCorpusRevision,
+            indexReadyRevision: appModel.library.episodeSearchIndexReadyRevision
         )
         let searchResults = searchSession.displayedResults(for: searchTaskKey)
 
@@ -336,6 +337,7 @@ struct PodcastDetailView: View {
                 query: searchQuery,
                 mode: searchMode,
                 corpusRevision: library.episodeSearchCorpusRevision,
+                indexReadyRevision: library.episodeSearchIndexReadyRevision,
                 indexedSearchProvider: {
                     await library.searchEpisodes(
                         query: searchQuery,

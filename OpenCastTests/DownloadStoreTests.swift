@@ -231,6 +231,8 @@ struct DownloadStoreTests {
         let episode = makeEpisode(episodeID: "transient-download-progress")
 
         store.startDownload(for: episode, modelContext: context)
+        var stateChangeCount = 0
+        store.onEpisodeStateChanged = { _ in stateChangeCount += 1 }
         #expect(await waitUntil { store.byteProgress(for: episode.episodeID)?.bytesReceived == 7 })
 
         // Ticks surface through the transient accessor; the record and the
@@ -240,6 +242,7 @@ struct DownloadStoreTests {
         #expect(record.bytesReceived == 0)
         #expect(store.byteProgress(for: episode.episodeID)?.bytesExpected == 100)
         #expect(context.hasChanges == false)
+        #expect(stateChangeCount == 0)
 
         store.cancelDownload(episodeID: episode.episodeID, modelContext: context)
     }
@@ -1160,6 +1163,7 @@ struct DownloadStoreTests {
 
         let store = DownloadStore(fileStore: fileStore)
         await store.load(modelContext: context)
+        try await store.waitForDownload(episodeID: "completed-before-state-save")
 
         #expect(store.record(for: "adopt-partial")?.state == .paused)
         #expect(store.record(for: "adopt-partial")?.bytesReceived == 13)
@@ -2212,6 +2216,115 @@ struct DownloadStoreTests {
         #expect(try Data(contentsOf: fixture.fileStore.fileURL(relativePath: relativePath)) == audio)
         #expect(try fixture.fileStore.finishedBackgroundDownloadURL(episodeID: episodeID) == nil)
         #expect(completedEpisodeIDs == [episodeID])
+    }
+
+    @Test("Load completes a download whose process ended between the move and the save as a finished one, once")
+    func loadFinalizesMovedDownload() async throws {
+        let fixture = try await KeepLimitFixture.make()
+        let episodeID = "moved-not-saved"
+        let record = try fixture.insertDownloading(episodeID, podcastID: KeepLimitFixture.showA)
+        let relativePath = try #require(record.localRelativePath)
+        let audio = EpisodeDownloadAudioFixtures.taggedMP3
+        try fixture.fileStore.prepareDownloadsDirectory()
+        try audio.write(to: fixture.fileStore.fileURL(relativePath: relativePath))
+        var completedHashes: [String] = []
+        fixture.downloads.onDownloadCompleted = { record, _ in
+            completedHashes.append(record.sourceFileSHA256)
+        }
+        // Completed and unhashed, it would look to the next launch like one that needs nothing.
+        var wasCompletedUnhashed = false
+        fixture.downloads.onEpisodeStateChanged = { _ in
+            if let record = fixture.downloads.record(for: episodeID),
+               record.state == .completed, record.sourceFileSHA256.isEmpty {
+                wasCompletedUnhashed = true
+            }
+        }
+
+        try await fixture.reload()
+        try await fixture.downloads.waitForDownload(episodeID: episodeID)
+
+        let finalized = try #require(fixture.downloads.record(for: episodeID))
+        #expect(finalized.state == .completed)
+        #expect(finalized.bytesReceived == Int64(audio.count))
+        #expect(finalized.completedAt != nil)
+        #expect(finalized.sourceFileSHA256 == OpenCastSHA256.hash(audio))
+        #expect(completedHashes == [OpenCastSHA256.hash(audio)])
+        #expect(!wasCompletedUnhashed)
+
+        try await fixture.reload()
+        try await fixture.downloads.waitForDownload(episodeID: episodeID)
+        #expect(completedHashes.count == 1)
+    }
+
+    @Test("Settling waits for a delivered download that has not resumed yet, and not for one still transferring")
+    func settlingWaitsForDeliveredDownload() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let fileStore = EpisodeDownloadFileStore(baseDirectory: try makeTemporaryDirectory())
+        let downloader = HeldFinishEpisodeAudioDownloader()
+        let store = DownloadStore(downloader: downloader, fileStore: fileStore)
+        let episode = makeEpisode(episodeID: "settle-delivered")
+        store.startDownload(for: episode, modelContext: context)
+        #expect(await waitUntil { downloader.temporaryURL != nil })
+        let temporaryPath = try #require(downloader.temporaryURL).path
+
+        await store.settleFinishedDownloads(temporaryPaths: [], modelContext: context)
+        #expect(store.record(for: episode.episodeID)?.state == .downloading)
+
+        var stateWhenSettled: EpisodeDownloadState?
+        let settling = Task {
+            await store.settleFinishedDownloads(temporaryPaths: [temporaryPath], modelContext: context)
+            stateWhenSettled = store.record(for: episode.episodeID)?.state
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(stateWhenSettled == nil)
+        downloader.finish()
+        await settling.value
+
+        #expect(stateWhenSettled == .completed)
+        #expect(store.record(for: episode.episodeID)?.sourceFileSHA256.isEmpty == false)
+    }
+
+    @Test("Settling waits for an adoption already hashing its file")
+    func settlingWaitsForRunningAdoption() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let fileStore = EpisodeDownloadFileStore(baseDirectory: try makeTemporaryDirectory())
+        let episodeID = "settle-adopting"
+        let store = DownloadStore(
+            downloader: DetachedTaskEpisodeAudioDownloader(livePaths: ["/downloads/\(episodeID)-token.partial"]),
+            fileStore: fileStore
+        )
+        let sourceURL = try #require(URL(string: Self.extensionlessAudioURL))
+        context.insert(
+            EpisodeDownloadRecord(
+                episodeID: episodeID,
+                podcastID: "https://example.com/feed.xml",
+                sourceAudioURL: sourceURL.absoluteString,
+                localRelativePath: fileStore.relativePath(episodeID: episodeID, sourceAudioURL: sourceURL),
+                state: .downloading
+            )
+        )
+        try context.save()
+        await store.load(modelContext: context)
+        // Big enough that its hash is still running when the settling starts.
+        try writeFinishedBackgroundDownload(
+            EpisodeDownloadAudioFixtures.taggedMP3 + Data(count: 32 * 1_024 * 1_024),
+            episodeID: episodeID,
+            fileStore: fileStore
+        )
+        var stateWhenSettled: EpisodeDownloadState?
+        runWhileHashing(episodeID, in: store, fileStore: fileStore) {
+            Task {
+                await store.settleFinishedDownloads(temporaryPaths: [], modelContext: context)
+                stateWhenSettled = store.record(for: episodeID)?.state
+            }
+        }
+
+        await store.adoptFinishedBackgroundDownloads(modelContext: context)
+
+        #expect(await waitUntil { stateWhenSettled != nil })
+        #expect(stateWhenSettled == .completed)
     }
 
     @Test("Load leaves a download downloading while a background session still runs it")
@@ -3612,6 +3725,33 @@ private struct CompletedBytesHangingEpisodeAudioDownloader: EpisodeAudioDownload
             try Task.checkCancellation()
             try await Task.sleep(for: .seconds(1))
         }
+    }
+}
+
+/// Writes the file at once, then returns only when told to.
+nonisolated private final class HeldFinishEpisodeAudioDownloader: EpisodeAudioDownloading, @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedTemporaryURL: URL?
+    private let gate = AsyncStream<Void>.makeStream()
+
+    var temporaryURL: URL? {
+        lock.withLock { storedTemporaryURL }
+    }
+
+    func finish() {
+        gate.continuation.finish()
+    }
+
+    func download(
+        from sourceURL: URL,
+        to temporaryURL: URL,
+        resume: EpisodeDownloadResumeContext?,
+        onResponseMetadata: @escaping @MainActor @Sendable (EpisodeDownloadResponseMetadata) -> Void,
+        progress: @escaping @MainActor @Sendable (_ bytesReceived: Int64, _ bytesExpected: Int64?) -> Void
+    ) async throws {
+        try EpisodeDownloadAudioFixtures.taggedMP3.write(to: temporaryURL, options: .atomic)
+        lock.withLock { storedTemporaryURL = temporaryURL }
+        for await _ in gate.stream {}
     }
 }
 

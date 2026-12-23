@@ -277,6 +277,36 @@ try{
   assert.equal((await first('SELECT COUNT(*) AS n FROM n_delivery_member WHERE event_id=?',routed)).n,26);
   assert.equal((await first('SELECT fanout_complete FROM n_event WHERE event_id=?',routed)).fanout_complete,1);
   console.log('PASS one message fans out ten installations, resumes after a mid-page failure and completes exactly once');
+  // One member of a burst whose event never reached ingress. While its outbox
+  // row is pending the whole burst waits; once that row expired it must not.
+  const heldBurst=async name=>{
+    await newFeed(name);etag=`"${name}-new"`;items=[item('baseline'),item('lapsed',now+clock-60),item('fresh',now+clock-60)];await command('scan');await drain();
+    const lapsed=(await first("SELECT event_id FROM n_episode_release WHERE feed_id=? AND metadata_json LIKE '%Episode lapsed%'",feed)).event_id;
+    const fresh=(await first("SELECT event_id FROM n_episode_release WHERE feed_id=? AND metadata_json LIKE '%Episode fresh%'",feed)).event_id;
+    assert.equal((await first('SELECT COUNT(DISTINCT presentation_key) AS n FROM n_episode_release WHERE feed_id=?',feed)).n,1,'one burst');
+    await run('UPDATE n_outbox SET next_attempt_at=? WHERE event_id=?',now+clock+600,lapsed);await command('outbox');
+    assert.equal((await first('SELECT state FROM n_outbox WHERE event_id=?',fresh)).state,'accepted');
+    await queue('event',fresh);assert.equal((await first('SELECT COUNT(*) AS n FROM n_delivery WHERE interest_key=?',feed)).n,0,'a pending member holds its burst');
+    return {lapsed,fresh};
+  };
+  const releaseOf=event=>first('SELECT state,disposition FROM n_episode_release WHERE event_id=?',event);
+  const outboxOf=async event=>(await first('SELECT state FROM n_outbox WHERE event_id=?',event)).state;
+  const deliveredTo=async()=>(await first('SELECT COUNT(*) AS n FROM n_delivery WHERE interest_key=?',feed)).n;
+  {
+    const {lapsed,fresh}=await heldBurst('outbox-expiry');
+    await run('UPDATE n_outbox SET occurred_at=?,expires_at=?,next_attempt_at=? WHERE event_id=?',now+clock-86400,now+clock-1,now+clock-1,lapsed);
+    await command('outbox');
+    assert.equal(await outboxOf(lapsed),'expired');assert.deepEqual(await releaseOf(lapsed),{state:'expired',disposition:'expired'});
+    assert.equal((await releaseOf(fresh)).state,'outboxed');
+    await queue('event',fresh);assert.equal(await deliveredTo(),1,'the rest of the burst is delivered');
+  }
+  {
+    // Rows an earlier version left: the outbox expired, the release did not.
+    const {lapsed,fresh}=await heldBurst('outbox-stuck');
+    await run("UPDATE n_outbox SET state='expired',payload_json='{}' WHERE event_id=?",lapsed);
+    await queue('event',fresh);assert.equal(await deliveredTo(),1);assert.equal((await releaseOf(lapsed)).state,'outboxed');
+  }
+  console.log('PASS an expired outbox row expires its release and never holds the rest of its burst');
   const review=await reviewRegressions({mf,db,now,item,hash,newFeed,command,drain,run,first,queue,subscribe,
     feed:()=>feed, clock:()=>clock,
     setClock:async value=>{clock=value;await mf.dispatchFetch('https://runtime.example.com/clock',{method:'POST',body:String(clock)});},

@@ -177,6 +177,38 @@ struct LibraryProgressWriteTests {
         #expect(store.progressRecord(for: "suppressed-episode")?.position == 30)
     }
 
+    /// The 60-second poll goes through `reloadSyncedUserData`, activation through
+    /// `refreshProgressRecords`.
+    @Test("A remote edit older than the newest row reaches the next poll and the next activation", arguments: [true, false])
+    func olderRemoteEditIsPickedUpAfterImport(polls: Bool) async throws {
+        let (store, context) = try await makeStoreWithSettledProbe()
+        context.insert(remoteRecord())
+        try context.save()
+        _ = try store.reloadSyncedUserData(modelContext: context)
+        #expect(store.progressRecord(for: "remote-episode")?.position == 40)
+        let refetches = store.progressRefetchRevision
+
+        // Neither the row count nor the newest stamp moves.
+        let importContext = ModelContext(context.container)
+        let imported = try #require(
+            try importContext.fetch(FetchDescriptor<EpisodeProgressRecord>())
+                .first { $0.episodeID == "remote-episode" }
+        )
+        imported.position = 200
+        imported.updatedAt = Date(timeIntervalSince1970: 1_700_000_100)
+        try importContext.save()
+        store.progressWriter.importMonitor.importFinished()
+
+        if polls {
+            _ = try store.reloadSyncedUserData(modelContext: context)
+        } else {
+            store.refreshProgressRecords(modelContext: context)
+        }
+
+        #expect(store.progressRefetchRevision == refetches + 1)
+        #expect(store.progressRecord(for: "remote-episode")?.position == 200)
+    }
+
     // MARK: - Helpers
 
     private static let episodeID = "playing-episode"

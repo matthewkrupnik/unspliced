@@ -84,7 +84,7 @@ final class LibraryStore {
     }
     @ObservationIgnored private let syncedStoreSelfSaveLedger: SyncedStoreSelfSaveLedger
     /// Owns the synced progress table's writes and its published projection.
-    @ObservationIgnored private let progressWriter: EpisodeProgressWriter
+    @ObservationIgnored let progressWriter: EpisodeProgressWriter
     @ObservationIgnored private var hasPrunedTrivialProgressThisLaunch = false
     @ObservationIgnored private(set) var syncedProgressProbeSkipCount = 0
 
@@ -122,7 +122,7 @@ final class LibraryStore {
     /// published yet, a full reload pending or failed, or a data reset.
     @ObservationIgnored private var unpublishedFeedChanges: Set<String>?
     @ObservationIgnored private let reloadCompletion = LibraryReloadCompletion()
-    @ObservationIgnored private var hasPublishedLibrary = false
+    @ObservationIgnored private(set) var hasPublishedLibrary = false
     @ObservationIgnored private var refreshLogReloadGeneration = 0
     @ObservationIgnored private var episodeIndexByID: [String: Int] = [:]
     @ObservationIgnored private var episodeIndicesByPodcastID: [String: [Int]] = [:]
@@ -149,6 +149,11 @@ final class LibraryStore {
     /// O(1) search-session invalidation token. Every publication that changes
     /// `episodes` rebuilds the lookup indexes and advances this revision.
     private(set) var episodeSearchCorpusRevision = 0
+    /// Advances when the search index becomes ready, so a search it turned away runs again.
+    private(set) var episodeSearchIndexReadyRevision = 0
+    /// Set while the latest search failed on a ready index. Running it again on the rebuilt index
+    /// could break that one too, and so on without end.
+    @ObservationIgnored private var lastEpisodeSearchBrokeIndex = false
     @ObservationIgnored var pendingCacheWriteTask: Task<Void, Never>?
     @ObservationIgnored private var episodeSearchIndexPreparationTask: Task<Void, Never>?
     // Kept beside `episodes`, not in it: writing episodes[index] republishes the array and re-diffs
@@ -190,6 +195,11 @@ final class LibraryStore {
         }
         feedWrites.reloadProgress = { modelContext in
             _ = try progressWriter.reloadIfChanged(modelContext: modelContext)
+        }
+        Task { [weak self] in
+            await localCache.setEpisodeSearchIndexReadyHandler {
+                self?.episodeSearchIndexDidBecomeReady()
+            }
         }
     }
 
@@ -846,10 +856,15 @@ final class LibraryStore {
             allowedEpisodeIDs: allowedEpisodeIDs
         )
         do {
-            return try await localCache.searchEpisodes(request)
+            let hits = try await localCache.searchEpisodes(request)
+            lastEpisodeSearchBrokeIndex = false
+            return hits
         } catch {
             // The index is disposable derived data: every failure, cancellation and an unready
             // index included, returns nil rather than a library error.
+            if !(error is CancellationError) {
+                lastEpisodeSearchBrokeIndex = !(error is EpisodeSearchIndexError)
+            }
             return nil
         }
     }
@@ -1429,6 +1444,14 @@ final class LibraryStore {
     private func cancelEpisodeSearchIndexPreparation() {
         episodeSearchIndexPreparationTask?.cancel()
         episodeSearchIndexPreparationTask = nil
+    }
+
+    private func episodeSearchIndexDidBecomeReady() {
+        guard !lastEpisodeSearchBrokeIndex else {
+            lastEpisodeSearchBrokeIndex = false
+            return
+        }
+        episodeSearchIndexReadyRevision &+= 1
     }
 
     private func prepareEpisodeSearchIndexIfNeeded() {

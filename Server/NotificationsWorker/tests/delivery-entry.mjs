@@ -6,6 +6,10 @@ const NativeDate = Date;
 let timestamp = 1800000000000;
 let fault;
 const enqueued=[];
+// The cron's Queue calls, one entry each, and the clock time each EVENT_QUEUE
+// call takes.
+const queueCalls=[];let queueCost=0;
+const queueCall=(binding,count)=>{queueCalls.push({binding,count});if(binding==='EVENT_QUEUE')timestamp+=queueCost;};
 const trace=[];
 // The binary's per-send APNs witness lines, with the console level each used,
 // and the cron's maintenance lines: its summary and its two failure warnings.
@@ -33,7 +37,8 @@ export default class extends Worker {
       const original=this.env[name];
       queueBindings[name]=new Proxy(original,{get(target,key){
         if(key==='constructor')return target.constructor;
-        if(key==='send')return async (...args)=>{enqueued.push({binding:name,message:args[0]});return target.send(...args);};
+        if(key==='send')return async (...args)=>{queueCall(name,1);enqueued.push({binding:name,message:args[0]});return target.send(...args);};
+        if(key==='sendBatch')return async (messages,...rest)=>{queueCall(name,messages.length);enqueued.push(...messages.map(m=>({binding:name,message:m.body})));return target.sendBatch(messages,...rest);};
         const value=Reflect.get(target,key);return typeof value==='function'?value.bind(target):value;
       }});
     }
@@ -51,6 +56,8 @@ export default class extends Worker {
     if(path==='/test/release-auth-write'){if(this.env.TEST_STORAGE)await storage(this.env,{op:'release',kind:'release-auth-write'});return new Response('ok');}
     if(path==='/test/fault'){fault=await request.text();if(this.env.TEST_STORAGE)await storage(this.env,{op:'arm',kind:'fault',name:fault});return new Response('ok');}
     if(path==='/test/queue-trace')return Response.json(trace);
+    if(path==='/test/queue-calls')return Response.json(queueCalls);
+    if(path==='/test/queue-cost'){queueCost=Number(await request.text());return new Response('ok');}
     if(path==='/test/enqueued')return Response.json(enqueued);
     if(path==='/test/apns-witnesses')return Response.json(witnesses);
     if(path==='/test/maintenance')return Response.json(maintenance);

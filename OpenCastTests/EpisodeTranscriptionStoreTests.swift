@@ -1569,6 +1569,156 @@ struct EpisodeTranscriptionStoreTests {
         #expect(resumedDocument.segments.map(\.text) == plainDocument.segments.map(\.text))
     }
 
+    @Test("Checkpoints that each cover five minutes are all written, except one at the end of the audio")
+    func longCheckpointsAreAllWritten() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let temporaryDirectory = try makeTemporaryDirectory()
+        let audioURL = try writeAudioPlaceholder(in: temporaryDirectory, contents: "long checkpoint audio")
+        let transcriber = ManualEpisodeTranscriber()
+        let store = EpisodeTranscriptionStore(
+            transcriber: transcriber,
+            fileStore: EpisodeTranscriptFileStore(baseDirectory: temporaryDirectory)
+        )
+        let episode = EpisodeListItemSnapshot.fixture(
+            episodeID: "long-checkpoints",
+            duration: 900,
+            audioURL: "https://example.com/long-checkpoints.mp3",
+            guid: "long-checkpoints"
+        )
+        let record = completedDownloadRecord(episode: episode)
+        context.insert(record)
+        store.startTranscription(
+            episode,
+            downloadRecord: record,
+            localFileURL: audioURL,
+            modelSummary: modelSummary(),
+            modelContext: context
+        )
+        #expect(await waitUntil { transcriber.isStreaming })
+
+        for index in 1...2 {
+            transcriber.emit(.checkpoint(fiveMinuteCheckpoint(index: index, audioDuration: 900)))
+        }
+        #expect(await waitUntil { store.record(for: episode.episodeID)?.completedDuration == 600 })
+        #expect(store.document(for: episode.episodeID)?.checkpoints.last?.completedDuration == 600)
+
+        transcriber.emit(.checkpoint(fiveMinuteCheckpoint(index: 3, audioDuration: 900)))
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(store.record(for: episode.episodeID)?.completedDuration == 600)
+
+        transcriber.emit(.finished(manualResult(segmentCount: 3)))
+        transcriber.finish()
+        #expect(await waitUntil { store.record(for: episode.episodeID)?.state == .completed })
+    }
+
+    @Test("A resumed run that adds no segments completes with the earlier ones, and fails when there are none")
+    func resumedRunWithoutNewSegments() async throws {
+        let withSpeech = try await resumeWithoutNewSegments(
+            episodeID: "resume-to-silence",
+            firstCheckpoint: cumulativeCheckpoint(index: 1, audioDuration: 60)
+        )
+        #expect(withSpeech.state == .completed)
+        #expect(withSpeech.completedDuration == 60)
+        let document = try #require(withSpeech.document)
+        #expect(document.segments.map(\.text) == ["segment 0"])
+        #expect(document.text == "segment 0")
+        #expect(document.audioDuration == 60)
+        #expect(document.languageCode == "en")
+
+        let withoutSpeech = try await resumeWithoutNewSegments(
+            episodeID: "resume-all-silence",
+            firstCheckpoint: silentCheckpoint(index: 1, completedDuration: 10)
+        )
+        #expect(withoutSpeech.state == .failed)
+    }
+
+    /// Kills a run after `firstCheckpoint` is written, then resumes it through audio without speech.
+    private func resumeWithoutNewSegments(
+        episodeID: String,
+        firstCheckpoint: OpenCastLongFormTranscriptionCheckpoint
+    ) async throws -> (
+        state: EpisodeTranscriptState?,
+        completedDuration: TimeInterval?,
+        document: EpisodeTranscriptDocument?
+    ) {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let temporaryDirectory = try makeTemporaryDirectory()
+        let audioURL = try writeAudioPlaceholder(in: temporaryDirectory, contents: "\(episodeID) audio")
+        let fileStore = EpisodeTranscriptFileStore(baseDirectory: temporaryDirectory)
+        let transcriber = ManualEpisodeTranscriber()
+        let store = EpisodeTranscriptionStore(transcriber: transcriber, fileStore: fileStore)
+        let episode = EpisodeListItemSnapshot.fixture(
+            episodeID: episodeID,
+            duration: 60,
+            audioURL: "https://example.com/\(episodeID).mp3",
+            guid: episodeID
+        )
+        let record = completedDownloadRecord(episode: episode)
+        context.insert(record)
+        store.startTranscription(
+            episode,
+            downloadRecord: record,
+            localFileURL: audioURL,
+            modelSummary: modelSummary(),
+            modelContext: context
+        )
+        #expect(await waitUntil { transcriber.isStreaming })
+        transcriber.emit(.checkpoint(firstCheckpoint))
+        #expect(await waitUntil { store.record(for: episodeID)?.completedDuration == 10 })
+
+        let relaunchContext = ModelContext(container)
+        let resumeTranscriber = ManualEpisodeTranscriber()
+        let relaunchStore = EpisodeTranscriptionStore(transcriber: resumeTranscriber, fileStore: fileStore)
+        relaunchStore.load(modelContext: relaunchContext)
+        let relaunchDownload = try #require(
+            try relaunchContext.fetch(FetchDescriptor<EpisodeDownloadRecord>()).first
+        )
+        relaunchStore.startTranscription(
+            episode,
+            downloadRecord: relaunchDownload,
+            localFileURL: audioURL,
+            modelSummary: modelSummary(),
+            modelContext: relaunchContext
+        )
+        #expect(await waitUntil { resumeTranscriber.isStreaming })
+        #expect(resumeTranscriber.lastRequest?.resumeStart == 10)
+        resumeTranscriber.emit(.checkpoint(silentCheckpoint(index: 1, completedDuration: 60)))
+        resumeTranscriber.emit(.finished(manualResult(segmentCount: 0)))
+        resumeTranscriber.finish()
+        #expect(await waitUntil { !relaunchStore.hasActiveJob })
+        let finishedRecord = relaunchStore.record(for: episodeID)
+        return (finishedRecord?.state, finishedRecord?.completedDuration, relaunchStore.document(for: episodeID))
+    }
+
+    private func silentCheckpoint(
+        index: Int,
+        completedDuration: TimeInterval
+    ) -> OpenCastLongFormTranscriptionCheckpoint {
+        OpenCastLongFormTranscriptionCheckpoint(
+            index: index,
+            audioDuration: 60,
+            completedDuration: completedDuration,
+            segments: [],
+            text: ""
+        )
+    }
+
+    private func fiveMinuteCheckpoint(
+        index: Int,
+        audioDuration: TimeInterval
+    ) -> OpenCastLongFormTranscriptionCheckpoint {
+        let segments = (0..<index).map(tenSecondSegment)
+        return OpenCastLongFormTranscriptionCheckpoint(
+            index: index,
+            audioDuration: audioDuration,
+            completedDuration: TimeInterval(index) * 300,
+            segments: segments,
+            text: segments.map(\.text).joined(separator: " ")
+        )
+    }
+
     private func tenSecondSegment(index: Int) -> OpenCastTranscriptSegment {
         OpenCastTranscriptSegment(
             id: index,
@@ -1647,6 +1797,61 @@ struct EpisodeTranscriptionStoreTests {
 
         #expect(store.record(for: episode.episodeID)?.state == .completed)
         #expect(store.document(for: episode.episodeID) != nil)
+    }
+
+    @Test("Progress reaches its waiters without reporting an episode state change; a checkpoint and the result report one")
+    func progressDoesNotReportStateChange() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let temporaryDirectory = try makeTemporaryDirectory()
+        let audioURL = try writeAudioPlaceholder(in: temporaryDirectory, contents: "progress audio")
+        let transcriber = ManualEpisodeTranscriber()
+        let store = EpisodeTranscriptionStore(
+            transcriber: transcriber,
+            fileStore: EpisodeTranscriptFileStore(baseDirectory: temporaryDirectory)
+        )
+        let episode = EpisodeListItemSnapshot.fixture(
+            episodeID: "progress-only",
+            duration: 100,
+            audioURL: "https://example.com/progress-only.mp3",
+            guid: "progress-only"
+        )
+        let record = completedDownloadRecord(episode: episode)
+        context.insert(record)
+        var changedEpisodeIDs: [String] = []
+        store.onEpisodeStateChanged = { changedEpisodeIDs.append($0) }
+        store.startTranscription(
+            episode,
+            downloadRecord: record,
+            localFileURL: audioURL,
+            modelSummary: modelSummary(),
+            modelContext: context
+        )
+        #expect(await waitUntil { transcriber.isStreaming })
+        #expect(!changedEpisodeIDs.isEmpty)
+        changedEpisodeIDs.removeAll()
+        let sequence = store.changeSequence
+
+        transcriber.emit(.progress(EpisodeTranscriptionProgress(
+            audioDuration: 100,
+            completedDuration: 5,
+            checkpointCount: 0,
+            currentWindowIndex: 0,
+            currentText: nil
+        )))
+        #expect(await waitUntil { store.progressByEpisodeID[episode.episodeID]?.completedDuration == 5 })
+        #expect(store.changeSequence > sequence)
+        #expect(changedEpisodeIDs.isEmpty)
+
+        transcriber.emit(.checkpoint(cumulativeCheckpoint(index: 1, audioDuration: 100)))
+        #expect(await waitUntil { store.record(for: episode.episodeID)?.completedDuration == 10 })
+        #expect(await waitUntil { !changedEpisodeIDs.isEmpty })
+        changedEpisodeIDs.removeAll()
+
+        transcriber.emit(.finished(manualResult(segmentCount: 1)))
+        transcriber.finish()
+        #expect(await waitUntil { store.record(for: episode.episodeID)?.state == .completed })
+        #expect(await waitUntil { !changedEpisodeIDs.isEmpty })
     }
 
     @Test("Active transcription without progress remains running")

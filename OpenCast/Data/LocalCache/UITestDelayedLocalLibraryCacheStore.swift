@@ -50,6 +50,12 @@ nonisolated struct UITestDelayedLocalLibraryCacheStore: LocalLibraryCacheStore {
         await base.setEpisodeSearchIndexRebuildHandler(handler)
     }
 
+    func setEpisodeSearchIndexReadyHandler(
+        _ handler: (@MainActor @Sendable () -> Void)?
+    ) async {
+        await base.setEpisodeSearchIndexReadyHandler(handler)
+    }
+
     func searchEpisodes(
         _ request: EpisodeSearchIndexRequest
     ) async throws -> [EpisodeSearchIndexHit] {

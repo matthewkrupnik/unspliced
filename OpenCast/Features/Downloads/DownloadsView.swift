@@ -39,7 +39,8 @@ struct DownloadsView: View {
         let searchTaskKey = EpisodeSearchRequestKey(
             episodes: downloadedEpisodes,
             query: searchQuery,
-            mode: searchMode
+            mode: searchMode,
+            indexReadyRevision: appModel.library.episodeSearchIndexReadyRevision
         )
         let searchResults = searchSession.displayedResults(for: searchTaskKey)
         let library = appModel.library
@@ -232,6 +233,7 @@ struct DownloadsView: View {
                 episodes: downloadedEpisodes,
                 query: searchQuery,
                 mode: searchMode,
+                indexReadyRevision: library.episodeSearchIndexReadyRevision,
                 unindexedEpisodes: orphanedEpisodes,
                 indexedSearchProvider: {
                     await library.searchEpisodes(

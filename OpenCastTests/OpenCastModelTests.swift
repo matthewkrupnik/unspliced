@@ -1639,6 +1639,91 @@ struct OpenCastModelTests {
         #expect(appModel.playback.currentEpisode == nil)
     }
 
+    @Test("A failed library load keeps the last-played episode for the next launch")
+    func failedLibraryLoadKeepsLastPlayedEpisode() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let episodeID = "failed-load-restore-episode"
+        insertCachedFeed(
+            feedURL: "https://example.com/failed-load-restore.xml",
+            title: "Failed Load Restore",
+            episodeID: episodeID,
+            in: context
+        )
+        context.insert(LocalPreferenceRecord(key: "playback.lastEpisodeID", value: episodeID))
+        context.insert(LocalPreferenceRecord(key: "playback.currentSourcePlaylistID", value: "playlist"))
+        try context.save()
+        let failed = OpenCastAppModel(
+            localLibraryCacheStore: LoadFailingCacheStore(),
+            allowsAutomaticFeedRefresh: false
+        )
+
+        await failed.ensureCoreStoresLoaded(modelContext: context)
+        try #require(failed.library.state == .failed("Simulated library load failure"))
+        failed.restorePreviousPlaybackIfAvailable(modelContext: context)
+
+        #expect(failed.playback.currentEpisode == nil)
+        #expect(try storedPreference("playback.lastEpisodeID", in: container) == episodeID)
+        #expect(try storedPreference("playback.currentSourcePlaylistID", in: container) == "playlist")
+
+        let relaunched = OpenCastAppModel(localLibraryCacheStore: SQLiteLocalLibraryCacheStore.inMemory())
+        let relaunchContext = ModelContext(container)
+        await relaunched.library.load(modelContext: relaunchContext)
+        relaunched.restorePreviousPlaybackIfAvailable(modelContext: relaunchContext)
+        #expect(relaunched.playback.currentEpisode?.id.rawValue == episodeID)
+        relaunched.playback.unload()
+    }
+
+    @Test("Playing another episode after a failed library load replaces the last-played episode")
+    func playAfterFailedLibraryLoadReplacesLastPlayedEpisode() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        context.insert(LocalPreferenceRecord(key: "playback.lastEpisodeID", value: "previous"))
+        context.insert(LocalPreferenceRecord(key: "playback.currentSourcePlaylistID", value: "playlist"))
+        try context.save()
+        let appModel = OpenCastAppModel(
+            localLibraryCacheStore: LoadFailingCacheStore(),
+            allowsAutomaticFeedRefresh: false
+        )
+        await appModel.ensureCoreStoresLoaded(modelContext: context)
+        appModel.restorePreviousPlaybackIfAvailable(modelContext: context)
+        let next = EpisodeListItemSnapshot(
+            episode: Episode(
+                id: EpisodeID(rawValue: "next"),
+                podcastID: PodcastID(rawValue: "https://example.com/next.xml"),
+                podcastTitle: "Next Show",
+                title: "Next",
+                duration: 120,
+                audioURL: URL(string: "https://example.com/next.mp3")
+            )
+        )
+
+        try appModel.playEpisode(next, presentsNowPlaying: false, modelContext: context)
+        defer { appModel.playback.unload() }
+
+        #expect(try storedPreference("playback.lastEpisodeID", in: container) == "next")
+        #expect(try storedPreference("playback.currentSourcePlaylistID", in: container) == nil)
+    }
+
+    @Test("A loaded library without the last-played episode forgets it")
+    func loadedLibraryWithoutLastPlayedEpisodeForgetsIt() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        context.insert(LocalPreferenceRecord(key: "playback.lastEpisodeID", value: "removed"))
+        try context.save()
+        let appModel = OpenCastAppModel(localLibraryCacheStore: SQLiteLocalLibraryCacheStore.inMemory())
+
+        await appModel.library.load(modelContext: context)
+        appModel.restorePreviousPlaybackIfAvailable(modelContext: context)
+
+        #expect(appModel.playback.currentEpisode == nil)
+        #expect(try storedPreference("playback.lastEpisodeID", in: container) == nil)
+    }
+
+    private func storedPreference(_ key: String, in container: ModelContainer) throws -> String? {
+        try LocalPreferenceRecord.preference(forKey: key, modelContext: ModelContext(container))?.value
+    }
+
     @Test("Unsubscribe keeps listening history by default")
     func unsubscribeKeepsListeningHistoryByDefault() async throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)

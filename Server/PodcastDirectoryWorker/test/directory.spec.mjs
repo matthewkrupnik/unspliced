@@ -219,6 +219,42 @@ describe("search", () => {
     expect((await response.json()).error).toBe("upstream_timeout");
     expect(Date.now() - startedAt).toBeGreaterThanOrEqual(4_900);
   });
+
+  it("times out and aborts an upstream that stalls after its headers", async () => {
+    let signal;
+    globalThis.fetch = async (input, init) => {
+      signal = init?.signal ?? input.signal;
+      const body = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"feeds": ['));
+        },
+        // Never settles: the body neither continues nor closes.
+        pull: () => new Promise(() => {}),
+      });
+      return new Response(body, {
+        status: 200,
+        headers: { "content-type": "application/json", "cache-control": "no-store" },
+      });
+    };
+    const startedAt = Date.now();
+    const response = await search("stalled body query");
+    expect(response.status).toBe(502);
+    expect((await response.json()).error).toBe("upstream_timeout");
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(4_900);
+    expect(signal.aborted).toBe(true);
+  });
+
+  it("does not abort an upstream that answered in time", async () => {
+    let signal;
+    globalThis.fetch = async (input, init) => {
+      signal = init?.signal ?? input.signal;
+      return jsonUpstream(upstreamSearchBody([serialFeed]), "no-store")();
+    };
+    const response = await search("prompt body query");
+    expect(response.status).toBe(200);
+    expect((await response.json()).results).toHaveLength(1);
+    expect(signal.aborted).toBe(false);
+  });
 });
 
 describe("caching", () => {

@@ -901,9 +901,11 @@ final class EpisodeTranscriptionStore {
             "transcription starting engine=\(engine.rawValue) model=\(modelIdentity.modelIdentifier) version=\(modelIdentity.version) language=\(languageCode) resume=\((resumeStart ?? 0).backgroundLogSeconds) audio=\(audioDuration.backgroundLogSeconds) sourceBytes=\(identity.byteCount) sourceSHA=\(identity.sha256) priority=\(priority?.description ?? "inherited")"
         )
 
-        // Each rewrite holds every checkpoint so far, so only every Nth is written; the latest skipped
-        // one flushes on any exit. Resume stamps advance only with a written document.
-        var checkpointEventCount = 0
+        // Each rewrite holds every checkpoint so far, so only every Nth is written, or one that covers
+        // enough audio since the last write; the latest skipped one flushes on any exit. Resume stamps
+        // advance only with a written document.
+        var skippedCheckpointCount = 0
+        var lastWrittenCheckpointDuration: TimeInterval?
         var pendingCheckpoint: OpenCastLongFormTranscriptionCheckpoint?
         do {
             for try await event in transcriber.transcribe(request) {
@@ -917,8 +919,11 @@ final class EpisodeTranscriptionStore {
                     // dirtying the record per event would autosave and invalidate every observer.
                     publishProgress(progress, episodeID: episode.episodeID)
                 case .checkpoint(let checkpoint):
-                    checkpointEventCount += 1
-                    if checkpointEventCount % Self.checkpointDocumentWriteInterval == 1 {
+                    if Self.isCheckpointWriteDue(
+                        checkpoint,
+                        skippedCount: skippedCheckpointCount,
+                        lastWrittenDuration: lastWrittenCheckpointDuration
+                    ) {
                         try await persistCheckpoint(
                             checkpoint,
                             baseDocument: baseDocument,
@@ -929,8 +934,11 @@ final class EpisodeTranscriptionStore {
                             modelContext: modelContext
                         )
                         pendingCheckpoint = nil
+                        skippedCheckpointCount = 0
+                        lastWrittenCheckpointDuration = checkpoint.completedDuration
                     } else {
                         pendingCheckpoint = checkpoint
+                        skippedCheckpointCount += 1
                     }
                 case .finished(let result):
                     pendingCheckpoint = nil
@@ -1224,6 +1232,11 @@ final class EpisodeTranscriptionStore {
         let segments = OpenCastTranscriptSegmentNormalizer.normalized(
             prefixSegments + result.segments
         )
+        // A resumed Parakeet run finishes with no segments of its own when only music or silence is
+        // left; with none from before either, nothing was transcribed.
+        if baseDocument != nil, segments.isEmpty {
+            throw OpenCastTranscriptionError.noTranscriptionResult
+        }
         let checkpoints = baseDocument?.checkpoints ?? []
         let document = makeDocument(
             record: record,
@@ -2220,6 +2233,26 @@ final class EpisodeTranscriptionStore {
     /// every checkpoint writes.
     static let checkpointDocumentWriteInterval = 5
 
+    /// About five Whisper windows. A Parakeet checkpoint covers 300 seconds, so each one is written.
+    private static let checkpointDocumentWriteAudioInterval: TimeInterval = 150
+
+    private static func isCheckpointWriteDue(
+        _ checkpoint: OpenCastLongFormTranscriptionCheckpoint,
+        skippedCount: Int,
+        lastWrittenDuration: TimeInterval?
+    ) -> Bool {
+        guard let lastWrittenDuration else {
+            return true
+        }
+        if skippedCount + 1 >= checkpointDocumentWriteInterval {
+            return true
+        }
+        // The final result directly follows a checkpoint at the end of the audio, and a run cannot
+        // resume from there.
+        return checkpoint.completedDuration < checkpoint.audioDuration
+            && checkpoint.completedDuration - lastWrittenDuration >= checkpointDocumentWriteAudioInterval
+    }
+
     private static let minimumProgressPublicationInterval: TimeInterval = 0.5
 
     private func publishProgress(_ progress: EpisodeTranscriptionProgress, episodeID: String) {
@@ -2231,7 +2264,8 @@ final class EpisodeTranscriptionStore {
 
         lastProgressPublicationByEpisodeID[episodeID] = now
         progressByEpisodeID[episodeID] = progress
-        notifyEpisodeStateChanged(episodeID)
+        // Not `onEpisodeStateChanged`: it reloads the playing episode's chapters and skip zones.
+        stateChanges.notify()
     }
 
     private func clearTransientProgress(episodeID: String) {

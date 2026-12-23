@@ -445,6 +445,55 @@ struct LibraryStoreNukeRaceProbeTests {
         #expect(appModel.library.subscriptions.isEmpty)
     }
 
+    @Test("A refresh cancelled after its cache write still moves the episode to its new ID")
+    func refreshCancelledAfterCacheWriteStillMigratesIdentity() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let cache = SQLiteLocalLibraryCacheStore.inMemory()
+        let gates = LocalCacheGates()
+        // The audio URL pairs the two IDs.
+        let original = Self.makeSnapshot(episodeID: "probe-episode-original")
+        let renamed = Self.makeSnapshot(episodeID: "probe-episode-renamed")
+        let library = LibraryStore(
+            feedService: ProbeFeedService(
+                steps: [.snapshot(original), .snapshot(renamed), .snapshot(renamed)]
+            ),
+            localCache: GatedLocalLibraryCacheStore(base: cache, gates: gates)
+        )
+        try await library.subscribe(to: Self.feedURL, modelContext: context)
+        context.insert(
+            EpisodeProgressRecord(episodeID: "probe-episode-original", podcastID: Self.feedURL, position: 42)
+        )
+        try context.save()
+        let contentRefreshes = library.contentRefreshToken
+
+        await gates.armUpsertCommit()
+        let refreshTask = Task { @MainActor in
+            await library.refresh(feedURL: Self.feedURL, modelContext: context)
+        }
+        await gates.reachedUpsertCommit.wait()
+        #expect(try await cache.cachedEpisodes(forPodcastID: Self.feedURL).count == 2)
+        refreshTask.cancel()
+        await gates.upsertCommitRelease.release()
+        await refreshTask.value
+
+        let progress = try context.fetch(FetchDescriptor<EpisodeProgressRecord>())
+        #expect(progress.map(\.episodeID) == ["probe-episode-renamed"])
+        #expect(progress.map(\.position) == [42])
+        #expect(
+            try await cache.cachedEpisodes(forPodcastID: Self.feedURL).map(\.episodeID)
+                == ["probe-episode-renamed"]
+        )
+        // The refresh itself still ended as cancelled.
+        #expect(library.contentRefreshToken == contentRefreshes)
+        #expect(library.state == .idle)
+
+        await library.refresh(feedURL: Self.feedURL, modelContext: context)
+
+        #expect(library.episodes.map(\.episodeID) == ["probe-episode-renamed"])
+        #expect(library.progressRecord(for: "probe-episode-renamed")?.position == 42)
+    }
+
     // MARK: - Helpers
 
     private static func makeSnapshot(
@@ -543,13 +592,20 @@ private actor ProbeFeedService: FeedService {
 actor LocalCacheGates {
     let reachedUpsert = AsyncTestGate()
     let upsertRelease = AsyncTestGate()
+    let reachedUpsertCommit = AsyncTestGate()
+    let upsertCommitRelease = AsyncTestGate()
     let reachedDeleteAll = AsyncTestGate()
     let deleteAllRelease = AsyncTestGate()
     private(set) var isUpsertArmed = false
+    private(set) var isUpsertCommitArmed = false
     private(set) var isDeleteAllArmed = false
 
     func armUpsert() {
         isUpsertArmed = true
+    }
+
+    func armUpsertCommit() {
+        isUpsertCommitArmed = true
     }
 
     func armDeleteAll() {
@@ -617,6 +673,10 @@ private struct GatedLocalLibraryCacheStore: LocalLibraryCacheStore {
             await gates.upsertRelease.wait()
         }
         try await base.upsertCache(from: snapshot, refreshedAt: refreshedAt)
+        if await gates.isUpsertCommitArmed {
+            await gates.reachedUpsertCommit.release()
+            await gates.upsertCommitRelease.wait()
+        }
     }
 
     func updateEpisodeArtworkPreview(_ preview: ArtworkPreview, episodeID: String, artworkURL: String?) async throws {

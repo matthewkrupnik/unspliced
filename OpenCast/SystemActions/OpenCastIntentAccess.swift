@@ -5,7 +5,8 @@ import OpenCastPlayback
 
 enum OpenCastIntentAccess {
     static func catalog() async throws -> OpenCastEntityCatalog {
-        OpenCastEntityCatalog(library: try await hydratedAppModel().library)
+        let library = try await hydratedAppModel().library
+        return try await OpenCastEntityCatalog.make(from: OpenCastEntityCatalog.Source(library: library))
     }
 
     /// Built here so the show and episode catalog never evaluates a smart playlist.
@@ -43,7 +44,7 @@ enum OpenCastIntentAccess {
         await appModel.publishResumeWidget()
     }
 
-    private static func hydratedAppModel() async throws -> OpenCastAppModel {
+    static func hydratedAppModel() async throws -> OpenCastAppModel {
         try Task.checkCancellation()
         let runtime = OpenCastAppRuntime.shared
         await runtime.appModel.ensurePlaybackSurfaceHydrated(modelContext: runtime.modelContainer.mainContext)

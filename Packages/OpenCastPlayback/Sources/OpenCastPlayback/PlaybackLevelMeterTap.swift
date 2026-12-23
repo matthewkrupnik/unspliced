@@ -63,19 +63,24 @@ nonisolated final class PlaybackLevelMeterTap {
     }
 }
 
-nonisolated private final class PlaybackLevelMeter: Sendable {
-    private struct State {
+nonisolated final class PlaybackLevelMeter: Sendable {
+    nonisolated private struct State {
         var isFloat = false
         var start = Double.nan
         var end = 0.0
         var sumSquares = 0.0
         var sampleCount = 0
         var peak: Float = 0
+        /// Preallocated: the audio callback appends to it and must not allocate.
         var windows: [PlaybackLevelMeterTap.Window] = []
+
+        init() {
+            windows.reserveCapacity(PlaybackLevelMeter.maximumPendingWindows)
+        }
     }
 
     private static let windowSeconds = 5.0
-    private static let maximumPendingWindows = 64
+    static let maximumPendingWindows = 64
     private let state = Mutex(State())
 
     static func from(_ tap: MTAudioProcessingTap) -> PlaybackLevelMeter {
@@ -112,7 +117,8 @@ nonisolated private final class PlaybackLevelMeter: Sendable {
             sampleCount += count
         }
 
-        state.withLock { state in
+        // The audio thread never waits: a buffer that meets a drain goes unmeasured.
+        _ = state.withLockIfAvailable { state in
             guard state.isFloat else {
                 return
             }
@@ -131,6 +137,9 @@ nonisolated private final class PlaybackLevelMeter: Sendable {
             guard state.end - state.start >= Self.windowSeconds, state.sampleCount > 0 else {
                 return
             }
+            if state.windows.count == Self.maximumPendingWindows {
+                state.windows.removeFirst()
+            }
             let rms = (state.sumSquares / Double(state.sampleCount)).squareRoot()
             state.windows.append(PlaybackLevelMeterTap.Window(
                 start: state.start,
@@ -138,9 +147,6 @@ nonisolated private final class PlaybackLevelMeter: Sendable {
                 rmsDB: 20 * log10(max(rms, 1e-9)),
                 peakDB: 20 * log10(max(Double(state.peak), 1e-9))
             ))
-            if state.windows.count > Self.maximumPendingWindows {
-                state.windows.removeFirst(state.windows.count - Self.maximumPendingWindows)
-            }
             state.start = state.end
             state.sumSquares = 0
             state.sampleCount = 0
@@ -150,8 +156,11 @@ nonisolated private final class PlaybackLevelMeter: Sendable {
 
     func drainWindows() -> [PlaybackLevelMeterTap.Window] {
         state.withLock { state in
-            defer { state.windows = [] }
-            return state.windows
+            // Copied element by element: a shared buffer would make the
+            // callback's next append allocate.
+            let windows = state.windows.map { $0 }
+            state.windows.removeAll(keepingCapacity: true)
+            return windows
         }
     }
 }

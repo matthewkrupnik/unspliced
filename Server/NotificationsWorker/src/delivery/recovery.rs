@@ -5,7 +5,30 @@ use super::{
 use crate::database::slice_e::{self, Operation as EOperation};
 use serde::Serialize;
 use serde_json::json;
-use worker::{Env, Result};
+use worker::{BatchMessageBuilder, Env, Result};
+
+/// Queues accepts 100 messages and 256 KB per batch; a wakeup is under 300 bytes.
+const QUEUE_BATCH: usize = 100;
+
+// A struct serializes as a JS object. serde_json::Value maps become JS Map
+// through serde-wasm-bindgen, which Queue JSON encoding would erase to {}.
+#[derive(Clone, Serialize)]
+struct Wakeup<'a> {
+    schema_version: u8,
+    environment: String,
+    source: &'a str,
+    id: &'a str,
+    generation: i64,
+}
+fn wakeup<'a>(env: &Env, source: &'a str, id: &'a str, generation: i64) -> Wakeup<'a> {
+    Wakeup {
+        schema_version: 1,
+        environment: lane(env),
+        source,
+        id,
+        generation,
+    }
+}
 
 pub async fn enqueue(
     env: &Env,
@@ -14,25 +37,25 @@ pub async fn enqueue(
     id: &str,
     generation: i64,
 ) -> Result<()> {
-    // A struct serializes as a JS object. serde_json::Value maps become JS Map
-    // through serde-wasm-bindgen, which Queue JSON encoding would erase to {}.
-    #[derive(Serialize)]
-    struct Wakeup<'a> {
-        schema_version: u8,
-        environment: String,
-        source: &'a str,
-        id: &'a str,
-        generation: i64,
-    }
     env.queue(binding)?
-        .send(Wakeup {
-            schema_version: 1,
-            environment: lane(env),
-            source,
-            id,
-            generation,
-        })
+        .send(wakeup(env, source, id, generation))
         .await
+}
+/// A failed batch is only logged: its durable rows stay due for the next pass.
+async fn enqueue_all(env: &Env, binding: &str, kind: &str, wakeups: &[Wakeup<'_>]) {
+    for chunk in wakeups.chunks(QUEUE_BATCH) {
+        let sent = match env.queue(binding) {
+            Ok(queue) => {
+                queue
+                    .send_batch(BatchMessageBuilder::new().messages(chunk.to_vec()).build())
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        if sent.is_err() {
+            worker::console_warn!("notification {kind} enqueue failed count={}", chunk.len());
+        }
+    }
 }
 pub async fn failed(
     db: &crate::database::Authority,
@@ -67,27 +90,27 @@ pub async fn failed(
     Ok(())
 }
 pub async fn reconcile(env: &Env, db: crate::database::Authority) -> Result<()> {
+    // Events and deliveries each get a whole handler budget inside the caller's
+    // outer cap, so a backlog of events cannot leave the deliveries without one.
+    let budget = || {
+        db.capped_at(crate::database::Authority::default_deadline(
+            crate::polling::timing::now_ms(),
+        ))
+    };
     let t = now();
-    slice_e::execute(&db, EOperation::RecoverLeases { now: t }).await?;
-    slice_e::execute(&db, EOperation::ExpireDeliveries { now: t }).await?;
-    slice_e::execute(&db, EOperation::ExpireEvents { now: t }).await?;
-    for row in slice_e::execute(&db, EOperation::ReadDueEvents { now: t })
+    let events = budget();
+    slice_e::execute(&events, EOperation::RecoverLeases { now: t }).await?;
+    slice_e::execute(&events, EOperation::ExpireDeliveries { now: t }).await?;
+    slice_e::execute(&events, EOperation::ExpireEvents { now: t }).await?;
+    let due = slice_e::execute(&events, EOperation::ReadDueEvents { now: t })
         .await?
-        .rows()
-    {
-        if enqueue(
-            env,
-            "EVENT_QUEUE",
-            string(&row, "source"),
-            string(&row, "event_id"),
-            1,
-        )
-        .await
-        .is_err()
-        {
-            worker::console_warn!("notification event enqueue failed");
-        }
-    }
+        .rows();
+    let wakeups: Vec<_> = due
+        .iter()
+        .map(|row| wakeup(env, string(row, "source"), string(row, "event_id"), 1))
+        .collect();
+    enqueue_all(env, "EVENT_QUEUE", "event", &wakeups).await;
+    let db = budget();
     // Independent bounded scans reserve capacity for each lane during catch-up.
     for (binding, switch) in [
         ("EPISODE_DELIVERY_QUEUE", "episode_send"),
@@ -105,20 +128,18 @@ pub async fn reconcile(env: &Env, db: crate::database::Authority) -> Result<()> 
         )
         .await?
         .rows();
-        for row in work {
-            if enqueue(
-                env,
-                binding,
-                string(&row, "source"),
-                string(&row, "delivery_id"),
-                int(&row, "interest_generation"),
-            )
-            .await
-            .is_err()
-            {
-                worker::console_warn!("notification delivery enqueue failed");
-            }
-        }
+        let wakeups: Vec<_> = work
+            .iter()
+            .map(|row| {
+                wakeup(
+                    env,
+                    string(row, "source"),
+                    string(row, "delivery_id"),
+                    int(row, "interest_generation"),
+                )
+            })
+            .collect();
+        enqueue_all(env, binding, "delivery", &wakeups).await;
     }
     // Terminal receipts keep only immutable digests/IDs. Source replay cannot
     // extend expiry; the ingress rejects old timestamps even after receipt GC.

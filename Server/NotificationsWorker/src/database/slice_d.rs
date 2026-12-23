@@ -904,7 +904,7 @@ impl Operation {
             ExpireRelease { event, .. } => vec![ReadRelease {
                 event: event.clone(),
             }],
-            OutboxRelease { event, .. } => vec![
+            OutboxRelease { event, .. } | ExpireOutbox { event } => vec![
                 ReadRelease {
                     event: event.clone(),
                 },
@@ -912,12 +912,11 @@ impl Operation {
                     event: event.clone(),
                 },
             ],
-            ExpireOutbox { event }
-            | RetryOutbox { event, .. }
-            | AcceptOutbox { event, .. }
-            | ConflictOutbox { event } => vec![ReadOutboxProgress {
-                event: event.clone(),
-            }],
+            RetryOutbox { event, .. } | AcceptOutbox { event, .. } | ConflictOutbox { event } => {
+                vec![ReadOutboxProgress {
+                    event: event.clone(),
+                }]
+            }
             _ => vec![],
         }
     }

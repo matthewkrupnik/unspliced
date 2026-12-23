@@ -86,6 +86,17 @@ try {
  assert.deepEqual(await rows('SELECT object_key FROM n_snapshot ORDER BY object_key'),[{object_key:'current'},{object_key:'shared'}]);
  assert.deepEqual(await preserved(),before);
  assert.deepEqual(await history(),seeded);
+ // Outbox expiry takes the release with it, repairs a release left behind by
+ // an earlier expiry, and touches neither an accepted nor an unexpired one.
+ for(const [id,state,expires] of [['accepted','accepted',now-60],['lapsed','pending',now-60],['live','pending',now+3600],['stuck','expired',now-60]]){
+  await run("INSERT INTO n_episode_release(feed_id,episode_id,observation_id,generation,owner_epoch,event_id,presentation_key,first_observed_at,eligible_at,expires_at,reason,metadata_json,state) VALUES('feed',?,'observation',1,1,?,'burst',?,?,?,'recent','{}','outboxed')",id,'outbox-'+id,expires-86400,expires-86400,expires);
+  await run("INSERT INTO n_outbox(source,event_id,observation_id,payload_digest,occurred_at,expires_at,next_attempt_at,state) VALUES('feed_polling',?,'observation','digest',?,?,?,?)",'outbox-'+id,expires-86400,expires,expires-86400,state);
+ }
+ const swept=await mf.dispatchFetch('https://fixture.invalid/observation/gc',{method:'POST',body:JSON.stringify({feed_id:'f'.repeat(64)})});
+ assert.equal(swept.status,200,await swept.text());
+ assert.deepEqual(await rows("SELECT r.episode_id,r.state,r.disposition,x.state AS outbox FROM n_episode_release r JOIN n_outbox x ON x.event_id=r.event_id ORDER BY r.episode_id"),[
+  {episode_id:'accepted',state:'outboxed',disposition:null,outbox:'accepted'},{episode_id:'lapsed',state:'expired',disposition:'expired',outbox:'expired'},
+  {episode_id:'live',state:'outboxed',disposition:null,outbox:'pending'},{episode_id:'stuck',state:'expired',disposition:'expired',outbox:'expired'}]);
  console.log(`PASS current-schema history preservation and shared-page GC on ${storage.mode}: history untouched by first and later enrolment, a shared page survives while an unrooted manifest and its page are reclaimed, history, events, observations and roots preserved, foreign keys enforced`);
 } finally {try{await mf.dispose();}finally{await storage.dispose();}}
 

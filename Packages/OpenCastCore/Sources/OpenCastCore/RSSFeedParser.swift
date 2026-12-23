@@ -361,7 +361,7 @@ final class FeedXMLParserDelegate: NSObject, XMLParserDelegate {
         case "itunes:image":
             if let url = attributeDict.caseInsensitiveValue(for: "href").flatMap(URL.init(string:)) {
                 if currentItem == nil {
-                    channel.artworkURL = url
+                    channel.itunesArtworkURL = url
                 } else {
                     currentItem?.artworkURL = url
                 }
@@ -497,7 +497,7 @@ final class FeedXMLParserDelegate: NSObject, XMLParserDelegate {
         case "language":
             channel.language = value
         case "url" where elementStack.contains("image"):
-            channel.artworkURL = URL(string: value)
+            channel.imageBlockURL = URL(string: value)
         default:
             break
         }
@@ -644,10 +644,16 @@ private struct ChannelAccumulator {
     var author: String?
     var summary: String?
     var websiteURL: URL?
-    var artworkURL: URL?
+    var itunesArtworkURL: URL?
+    /// `<image><url>`, usually far smaller than the iTunes artwork.
+    var imageBlockURL: URL?
     var language: String?
     var newFeedURL: URL?
     var podcastGUID: String?
+
+    var artworkURL: URL? {
+        itunesArtworkURL ?? imageBlockURL
+    }
 }
 
 struct ItemAccumulator: Codable {

@@ -708,6 +708,94 @@ struct EpisodeSearchTests {
         #expect(highlightedSegments(in: result.highlightedPodcastTitle) == ["Future"])
     }
 
+    @Test("A result builds its highlighted texts when first shown, and only once")
+    func resultBuildsHighlightsLazily() {
+        var buildCount = 0
+        func build(_ text: String) -> AttributedString {
+            buildCount += 1
+            return AttributedString(text)
+        }
+        let result = EpisodeSearchResult(
+            episode: makeEpisode(id: "lazy", title: "Lazy"),
+            highlightedTitle: build("Title"),
+            highlightedPodcastTitle: build("Show"),
+            snippet: build("Snippet")
+        )
+        #expect(buildCount == 0)
+
+        let copy = result
+        for shown in [result, copy] {
+            #expect(plainText(shown.highlightedTitle) == "Title")
+            #expect(plainText(shown.highlightedPodcastTitle) == "Show")
+            #expect(plainText(shown.snippet) == "Snippet")
+        }
+        #expect(buildCount == 3)
+    }
+
+    @Test("An indexed hit highlights its title, show name and snippet")
+    func indexedHitHighlightsEveryField() throws {
+        let episode = makeEpisode(id: "hit", podcastTitle: "Beacon Hour", title: "The Beacon")
+        let template = makeIndexHit(id: "hit")
+        let hit = EpisodeSearchIndexHit(
+            episodeID: "hit",
+            titleHighlightTerms: ["beacon"],
+            podcastTitleHighlightTerms: ["beacon"],
+            snippet: "A beacon at sea",
+            snippetHighlightTerms: ["beacon"],
+            transcriptPassage: nil,
+            scoreTrace: template.scoreTrace
+        )
+
+        let result = try #require(EpisodeSearch.results(from: [hit], episodesByID: ["hit": episode]).first)
+
+        #expect(highlightedSegments(in: result.highlightedTitle) == ["Beacon"])
+        #expect(highlightedSegments(in: result.highlightedPodcastTitle) == ["Beacon"])
+        let snippet = try #require(result.snippet)
+        #expect(plainText(snippet) == "A beacon at sea")
+        #expect(highlightedSegments(in: snippet) == ["beacon"])
+        #expect(snippet.runs.first?.foregroundColor == Color.secondary)
+    }
+
+    @Test("The index becoming ready reruns the search, keeps the results on screen, and clears the notice")
+    func indexReadyRevisionRerunsSearch() async {
+        let episodes = [makeEpisode(id: "beacon", title: "Beacon Update")]
+        let session = EpisodeSearchSession()
+        func key(_ indexReadyRevision: Int) -> EpisodeSearchRequestKey {
+            EpisodeSearchRequestKey(
+                episodes: episodes,
+                query: "beacon",
+                mode: .fullText,
+                corpusRevision: 1,
+                indexReadyRevision: indexReadyRevision
+            )
+        }
+        await session.update(
+            episodes: episodes,
+            query: "beacon",
+            mode: .fullText,
+            corpusRevision: 1,
+            indexReadyRevision: 0,
+            indexedSearchProvider: { nil },
+            debounceDuration: .zero
+        )
+        #expect(session.isIndexedSearchUnavailable)
+
+        #expect(key(0) != key(1))
+        #expect(resultIDs(session.displayedResults(for: key(1))) == ["beacon"])
+
+        await session.update(
+            episodes: episodes,
+            query: "beacon",
+            mode: .fullText,
+            corpusRevision: 1,
+            indexReadyRevision: 1,
+            indexedSearchProvider: { [self.makeIndexHit(id: "beacon")] },
+            debounceDuration: .zero
+        )
+        #expect(!session.isIndexedSearchUnavailable)
+        #expect(resultIDs(session.displayedResults(for: key(1))) == ["beacon"])
+    }
+
     private func makeEpisode(
         id: String,
         podcastTitle: String = "Example Podcast",

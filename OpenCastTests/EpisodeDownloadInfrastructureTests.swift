@@ -696,6 +696,128 @@ struct EpisodeDownloadInfrastructureTests {
         #expect(try Data(contentsOf: temporaryURL) == audio)
     }
 
+    @Test("A cancel before, at or after the start of a background download ends it as cancelled", arguments: BackgroundDownloadCancelMoment.allCases)
+    func cancellingBackgroundDownloadAlwaysEndsIt(moment: BackgroundDownloadCancelMoment) async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let downloader = makeBackgroundDownloader()
+        defer { downloader.session.invalidateAndCancel() }
+        let sourceURL = try #require(URL(string: "https://example.com/cancelled.mp3"))
+        let temporaryURL = directory.appending(path: "cancelled-token.partial")
+        EpisodeDownloadTestURLProtocol.configure(
+            stubs: [(statusCode: 200, headers: ["Content-Length": "100"], body: Data("partial".utf8))],
+            finishesResponses: false
+        )
+        if moment != .afterStart {
+            downloader.beforeWaiterStoredForTesting = { task in
+                if moment == .beforeWaiter {
+                    cancelCurrentTask()
+                }
+                // Holds the waiter back until the session has reported the cancelled task.
+                let deadline = Date.now.addingTimeInterval(5)
+                while task.state != .completed, Date.now < deadline {
+                    Thread.sleep(forTimeInterval: 0.01)
+                }
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+        }
+
+        var outcome: Result<Void, any Error>?
+        let download = Task {
+            if moment == .beforeCall {
+                cancelCurrentTask()
+            }
+            do {
+                try await downloader.download(
+                    from: sourceURL,
+                    to: temporaryURL,
+                    resume: nil,
+                    onResponseMetadata: { _ in },
+                    progress: { _, _ in }
+                )
+                outcome = .success(())
+            } catch {
+                outcome = .failure(error)
+            }
+        }
+        if moment == .afterStart {
+            #expect(await waitUntil { EpisodeDownloadTestURLProtocol.requests.count == 1 })
+            download.cancel()
+        }
+
+        // Not `download.value`: a lost result would hang the test instead of failing it.
+        try #require(await waitUntil(timeout: .seconds(10)) { outcome != nil })
+        #expect(throws: CancellationError.self) { try outcome?.get() }
+    }
+
+    @Test("The system's completion handler waits until the delivered downloads are saved, and runs once")
+    func eventsHandlerWaitsForSettling() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let downloader = makeBackgroundDownloader()
+        defer { downloader.session.invalidateAndCancel() }
+        let temporaryURL = directory.appending(path: "delivered-token.partial")
+        EpisodeDownloadTestURLProtocol.configure(stubs: [
+            (statusCode: 200, headers: [:], body: EpisodeDownloadAudioFixtures.taggedMP3),
+        ])
+        try await downloader.download(
+            from: try #require(URL(string: "https://example.com/delivered.mp3")),
+            to: temporaryURL,
+            resume: nil,
+            onResponseMetadata: { _ in },
+            progress: { _, _ in }
+        )
+        let calls = HandlerCallCounter()
+        let (saved, save) = AsyncStream<Void>.makeStream()
+        var settledPaths: Set<String>?
+        downloader.handleEvents(
+            timeLimit: .seconds(60),
+            settle: { temporaryPaths in
+                settledPaths = temporaryPaths
+                for await _ in saved {}
+            },
+            completionHandler: { calls.count += 1 }
+        )
+
+        downloader.urlSessionDidFinishEvents(forBackgroundURLSession: downloader.session)
+
+        #expect(await waitUntil(timeout: .seconds(10)) { settledPaths != nil })
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(settledPaths == [temporaryURL.path])
+        #expect(calls.count == 0)
+
+        save.finish()
+        #expect(await waitUntil(timeout: .seconds(10)) { calls.count == 1 })
+        downloader.urlSessionDidFinishEvents(forBackgroundURLSession: downloader.session)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(calls.count == 1)
+    }
+
+    @Test("At its time limit the system's completion handler runs once, though the save or the last event never came", arguments: [true, false])
+    func eventsHandlerRunsAtTimeLimit(eventsFinish: Bool) async throws {
+        let downloader = makeBackgroundDownloader()
+        defer { downloader.session.invalidateAndCancel() }
+        let calls = HandlerCallCounter()
+        let (saved, save) = AsyncStream<Void>.makeStream()
+        downloader.handleEvents(
+            timeLimit: .milliseconds(100),
+            settle: { _ in
+                for await _ in saved {}
+            },
+            completionHandler: { calls.count += 1 }
+        )
+        if eventsFinish {
+            downloader.urlSessionDidFinishEvents(forBackgroundURLSession: downloader.session)
+        }
+
+        #expect(await waitUntil(timeout: .seconds(10)) { calls.count == 1 })
+
+        save.finish()
+        downloader.urlSessionDidFinishEvents(forBackgroundURLSession: downloader.session)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(calls.count == 1)
+    }
+
     @Test("Resume response policy handles partial, full, and unsatisfiable responses")
     func resumeResponsePolicyHandlesExpectedResponses() {
         #expect(
@@ -928,6 +1050,17 @@ struct EpisodeDownloadInfrastructureTests {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }
+}
+
+/// Synchronous, so it needs no `await` where `withUnsafeCurrentTask` has an async overload.
+nonisolated private func cancelCurrentTask() {
+    withUnsafeCurrentTask { $0?.cancel() }
+}
+
+enum BackgroundDownloadCancelMoment: CaseIterable, Sendable {
+    case beforeCall
+    case beforeWaiter
+    case afterStart
 }
 
 @MainActor

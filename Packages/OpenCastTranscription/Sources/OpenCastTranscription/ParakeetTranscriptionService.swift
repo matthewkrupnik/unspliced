@@ -135,9 +135,7 @@ public actor ParakeetTranscriptionService {
             )))
         }
         let transcription = transcriptionStart.duration(to: clock.now).timeInterval
-        guard !segments.isEmpty else {
-            throw OpenCastTranscriptionError.noTranscriptionResult
-        }
+        try Self.validateResult(segments, resumeStart: resumeStart)
 
         let processedAudioDuration = Double(endSample - startSample) / Double(Self.sampleRate)
         continuation.yield(.finished(OpenCastTranscriptionResult(
@@ -169,6 +167,14 @@ public actor ParakeetTranscriptionService {
         let asrManager = AsrManager(config: .default, models: models)
         manager = (modelFolder, asrManager)
         return asrManager
+    }
+
+    /// A resumed run may have only music or silence left: the caller holds the
+    /// earlier segments, so an empty remainder still finishes the transcript.
+    static func validateResult(_ segments: [OpenCastTranscriptSegment], resumeStart: TimeInterval) throws {
+        guard !segments.isEmpty || resumeStart > 0 else {
+            throw OpenCastTranscriptionError.noTranscriptionResult
+        }
     }
 
     /// The end of the slice starting at `start`: the target length, moved back

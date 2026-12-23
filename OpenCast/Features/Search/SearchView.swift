@@ -53,7 +53,8 @@ struct SearchView: View {
             episodes: episodes,
             query: query,
             mode: .fullText,
-            corpusRevision: appModel.library.episodeSearchCorpusRevision
+            corpusRevision: appModel.library.episodeSearchCorpusRevision,
+            indexReadyRevision: appModel.library.episodeSearchIndexReadyRevision
         )
         let taskKey = SearchSessionTaskKey(scope: scope, request: requestKey)
         let searchResults = searchSession.displayedResults(for: requestKey)
@@ -175,6 +176,7 @@ struct SearchView: View {
                 query: query,
                 mode: .fullText,
                 corpusRevision: library.episodeSearchCorpusRevision,
+                indexReadyRevision: library.episodeSearchIndexReadyRevision,
                 indexedSearchProvider: {
                     await library.searchEpisodes(
                         query: query,

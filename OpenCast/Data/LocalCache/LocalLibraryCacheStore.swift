@@ -29,6 +29,11 @@ nonisolated protocol LocalLibraryCacheStore: Sendable {
     func setEpisodeSearchIndexRebuildHandler(
         _ handler: (@MainActor @Sendable () -> Void)?
     ) async
+    /// The handler runs whenever the index goes from turning searches away to answering them,
+    /// whoever prepared it.
+    func setEpisodeSearchIndexReadyHandler(
+        _ handler: (@MainActor @Sendable () -> Void)?
+    ) async
     func searchEpisodes(
         _ request: EpisodeSearchIndexRequest
     ) async throws -> [EpisodeSearchIndexHit]
@@ -98,6 +103,10 @@ extension LocalLibraryCacheStore {
     func prepareEpisodeSearchIndex() async throws {}
 
     func setEpisodeSearchIndexRebuildHandler(
+        _ handler: (@MainActor @Sendable () -> Void)?
+    ) async {}
+
+    func setEpisodeSearchIndexReadyHandler(
         _ handler: (@MainActor @Sendable () -> Void)?
     ) async {}
 

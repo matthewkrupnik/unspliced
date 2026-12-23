@@ -143,7 +143,9 @@ Dispatch has a `HANDLER_MS` work phase, its existing 10-second alert bound and
 20 seconds of bookkeeping (42 seconds total). Markers after an alert and the
 final state read use bookkeeping capped at reply time + 20 seconds and that
 outer deadline; pre-alert work retains the shorter work cap. These limits also
-apply to the polling scheduled helper. Other notification scheduled work keeps
+apply to the polling scheduled helper. Notification reconciliation has a
+`HANDLER_MS` cap for its events and another for its deliveries and housekeeping,
+under one outer cap of their sum. Other notification scheduled work keeps
 its shared `HANDLER_MS` cap; the watchdog read remains capped at its own 10
 seconds within that shared deadline, and on PostgreSQL the per-statement
 budget (`STATEMENT_MS`, 4 seconds) bounds that read first, so its effective
