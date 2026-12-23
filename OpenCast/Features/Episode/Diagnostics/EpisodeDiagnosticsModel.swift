@@ -202,7 +202,13 @@ final class EpisodeDiagnosticsModel {
                     var resolved = ad
                     if isCurrent == true, let document = ad.document,
                        let source = transcript.document {
-                        resolved.document = await EpisodeAdBoundaryRefiner.refined(document, transcript: source)
+                        var refined = await EpisodeAdBoundaryRefiner.refined(document, transcript: source)
+                        // As playback installs them, so the zone matrix compares like with like.
+                        if let audioURL = appModel.downloads.record(for: source.episodeID)
+                            .flatMap(appModel.downloads.localFileURL(for:)) {
+                            refined = await EpisodeAdSkipEndSnapper.snapped(refined, transcript: source, audioURL: audioURL)
+                        }
+                        resolved.document = refined
                     }
                     guard !Task.isCancelled else { return }
                     effectiveAd = resolved

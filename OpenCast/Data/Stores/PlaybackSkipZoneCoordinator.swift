@@ -116,10 +116,15 @@ final class PlaybackSkipZoneCoordinator {
             return (.empty, "")
         }
 
+        let snappedDocument = if let audioURL = downloads.record(for: episodeID).flatMap(downloads.localFileURL(for:)) {
+            await EpisodeAdSkipEndSnapper.snapped(analysisDocument, transcript: transcriptDocument, audioURL: audioURL)
+        } else {
+            analysisDocument
+        }
         return (
             // Not the RSS duration, which can exclude dynamic ads: the zones describe the
             // transcribed file.
-            EpisodeAdAnalysisZoneMapper.zoneTiers(for: analysisDocument, duration: transcriptDocument.audioDuration),
+            EpisodeAdAnalysisZoneMapper.zoneTiers(for: snappedDocument, duration: transcriptDocument.audioDuration),
             transcriptDocument.sourceFileSHA256
         )
     }
