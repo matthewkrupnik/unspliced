@@ -750,11 +750,29 @@ public final class AVFoundationPlaybackController {
         }
 
         guard !isAudioSessionActive else {
+            requestPrimaryMediaSession()
             requestPlaybackForCurrentItem()
             return
         }
 
         beginAudioSessionActivation()
+    }
+
+    /// Without this the system can keep showing the episode with its controls disabled, as seen
+    /// in CarPlay after a move from AirPods.
+    private func requestPrimaryMediaSession() {
+        Task { [weak self, mediaSession] in
+            do {
+                guard try await mediaSession.becomeApplicationPrimaryIfNeeded() else {
+                    return
+                }
+                self?.recordDiagnosticsEvent("media session requested primary isPrimary=\(mediaSession.isApplicationPrimary == true)")
+            } catch {
+                self?.recordDiagnosticsEvent(
+                    "media session primary request failed error=\(AVFoundationPlaybackDiagnosticsFormatter.errorSummary(for: error))"
+                )
+            }
+        }
     }
 
     public func pause() {
@@ -1441,7 +1459,7 @@ public final class AVFoundationPlaybackController {
         }
 
         recordDiagnosticsEvent(
-            "audio route changed reason=\(AVFoundationPlaybackDiagnosticsFormatter.routeChangeReason(reason)) from=\(previousOutputs.joined(separator: ",")) to=\(currentOutputs.joined(separator: ",")) externalPlayback=\(player.isExternalPlaybackActive)"
+            "audio route changed reason=\(AVFoundationPlaybackDiagnosticsFormatter.routeChangeReason(reason)) from=\(previousOutputs.joined(separator: ",")) to=\(currentOutputs.joined(separator: ",")) externalPlayback=\(player.isExternalPlaybackActive) primarySession=\(mediaSession.isApplicationPrimary == true)"
         )
 
         switch reason {
@@ -2995,6 +3013,7 @@ public final class AVFoundationPlaybackController {
         guard isPlaybackRequested, snapshot.currentEpisode != nil else {
             return
         }
+        requestPrimaryMediaSession()
         requestPlaybackForCurrentItem()
     }
 

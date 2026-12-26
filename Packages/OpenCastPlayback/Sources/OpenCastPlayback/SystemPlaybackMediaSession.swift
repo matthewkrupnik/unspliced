@@ -31,6 +31,29 @@ final class SystemPlaybackMediaSession {
         #endif
     }
 
+    /// nil where the platform has no media session.
+    var isApplicationPrimary: Bool? {
+        #if os(iOS)
+        session.isApplicationPrimary
+        #else
+        nil
+        #endif
+    }
+
+    /// Makes this the session the system shows and sends commands to. The audio session has to
+    /// be active first. Returns false when there was nothing to request.
+    func becomeApplicationPrimaryIfNeeded() async throws -> Bool {
+        #if os(iOS)
+        guard !session.isApplicationPrimary else {
+            return false
+        }
+        try await session.requestToBecomeApplicationPrimary()
+        return true
+        #else
+        return false
+        #endif
+    }
+
     func publish(_ snapshot: PlaybackSnapshot, resolvedDuration: TimeInterval?) {
         #if os(iOS)
         adapter.publish(snapshot, resolvedDuration: resolvedDuration)
